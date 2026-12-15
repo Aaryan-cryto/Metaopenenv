@@ -15,6 +15,7 @@ from env.action import LoanAction
 from env.grader import is_mortgage_mode
 from env.loan_env import LoanApprovalEnv
 from env.observation import LoanObservation
+from server.receipt import Receipt, build_receipt
 
 engine = DynamicWeightDecisionEngine.from_env()
 trace_log = TraceLog(
@@ -43,6 +44,7 @@ class Decision(BaseModel):
     dissent: Optional[DissentLog] = None
     reward: float
     reason: str
+    receipt: Receipt = Receipt()
 
 
 def decide_application(
@@ -65,9 +67,15 @@ def decide_application(
 
     if override is None and is_mortgage_mode(obs):
         _, reward, _, info = env.step(LoanAction.APPROVE)
+        trace_log.append(TraceRecord(
+            decision_id=decision_id, state=[], final_action=LoanAction.APPROVE.value,
+            decided_by="mortgage_mode", reward=reward, head_votes={}, head_confidences={},
+            head_sources={}, weights={}, action_scores={},
+        ))
         return Decision(
             decision_id=decision_id, action=LoanAction.APPROVE,
             decided_by="mortgage_mode", reward=reward, reason=info["reason"],
+            receipt=Receipt(reasons=["Collateral covers at least 1.3 times the loan."]),
         )
 
     council = env.get_council_recommendation()
@@ -80,6 +88,10 @@ def decide_application(
     if override is not None and result.veto != "kyc_veto":
         action, decided_by = override, "operator"
 
+    # Before step(): deciding the applicant moves the portfolio state.
+    receipt = build_receipt(
+        obs, council, env.portfolio, engine, multipliers, action, decided_by
+    )
     _, reward, _, info = env.step(action)
     trace_log.append(TraceRecord(
         decision_id=decision_id,
@@ -113,4 +125,5 @@ def decide_application(
         dissent=council.dissent_log,
         reward=reward,
         reason=info["reason"],
+        receipt=receipt,
     )

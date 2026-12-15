@@ -83,7 +83,7 @@ def test_ui_sessions_and_dataset(applicant, tmp_path):
 
     one, two = ui.new_session(), ui.new_session()
     form = [*applicant().model_dump().values(), ui.AUTO_ACTION, 50, 50, 50]
-    assert len(ui.analyze(one, *form)) == 19
+    assert len(ui.analyze(one, *form)) == 20
     assert one["portfolio"].total_approved == 1 and two["portfolio"].total_approved == 0
 
     rows = [applicant().model_dump(), {**applicant().model_dump(), "loan_term": 0}]

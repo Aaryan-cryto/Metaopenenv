@@ -1,16 +1,16 @@
 # Sententia: the pitch
 
-All performance numbers come from our simulator, on 500 held-out episodes of 24 applicants. Say so out loud; it is the first thing a lender will ask.
+All numbers come from our simulator: profit on 500 held-out episodes of 24 applicants, dissent and fairness on 20,000 separate applicants. Say so out loud; it is the first thing a lender will ask.
 
 ## One line
 
-Sententia is an AI credit committee that learns whose judgement to trust.
+Sententia is an AI credit committee that learns whose judgement to trust, and can prove what listening to the dissenter was worth.
 
 ## 30 seconds
 
-Most automated lending gives you one model and one score. When it is wrong, nobody argued. Sententia works like a credit committee: a Risk head, a Fraud head and a Policy head each vote with reasons. Then reinforcement learning does what a good chair does, and works out whose vote should carry this decision. In simulation, our hackathon engine lost 28,000 per 24-applicant queue. The trained one makes 115,000, with defaults down from 17.8% to 12.4% and fraud in the book cut by more than half. Every decision still names the head that argued for it.
+Most automated lending gives you one model and one score. When it is wrong, nobody argued. Sententia works like a credit committee: a Risk head, a Fraud head and a Policy head each vote with reasons. Then reinforcement learning does what a good chair does, and works out whose vote should carry this decision. In simulation, our hackathon engine lost 28,000 per 24-applicant queue. The trained one makes 115,000, with defaults down from 17.8% to 12.4% and fraud in the book cut by more than half. Every decision comes with a receipt: why, who tipped it, and what would change it.
 
-## Three-minute script
+## Three-and-a-half-minute script
 
 **The loan (30 s).** It is 11:42 at night. An application lands: credit score 718, eight years in the same job. It looks clean. But the application contradicts itself, spending is erratic, identity checks are pending, and the loan is more than five times income. One score averages those warnings away.
 
@@ -18,7 +18,9 @@ Most automated lending gives you one model and one score. When it is wrong, nobo
 
 **The learning (50 s).** We built that as a reinforcement learning problem on Meta's OpenEnv. An episode is a queue of 24 applicants and a fixed pot of capital. Fund a loan and the money is locked. Ask for documents and you pay for them. Defaults and fraud are hidden until it is too late. We train a small network with GRPO: eight copies of the lender face the same applicants, and each choice is judged against its siblings. The network never invents a decision. It only sets how loud each head speaks.
 
-**The result (40 s).** On applicants it had never seen, the hackathon engine loses 28,000 per queue. The best fixed weights we could find make 64,000. The trained engine makes 115,000. Three training runs agree to within 5,000. It learned to listen mostly to Fraud, and to bring in Risk when that pays.
+**The result (40 s).** On applicants it had never seen, the hackathon engine loses 28,000 per queue. The best fixed weights we could find make 64,000. The trained engine makes 115,000. Three training runs agree to within 5,000. It learned to listen mostly to Fraud, and to bring in Risk when that pays. When it sided with a lone dissenter against the majority, it refused loans that would have lost 87,000 each on average.
+
+**The receipt (20 s).** Every decision explains itself. Why: the findings behind it. Who tipped it: we silence each desk and decide again. What would change it: the smallest change that gets an approval. Nobody asks a model to make up an explanation; we re-run the decision. And if the file looks like fraud, we give reasons but no coaching.
 
 **The guardrails (20 s).** Some things are not up for a vote. Failed identity checks are always a no, for the model and for the operator. Written lending policy is a no unless a person overrides it, and that override is logged.
 
@@ -27,10 +29,11 @@ Most automated lending gives you one model and one score. When it is wrong, nobo
 ## Demo (two minutes)
 
 1. `uv run python app.py`, open `http://localhost:7860`.
-2. Enter the 11:42 loan (values in the README's `/decide` example). Click **Analyze**. Point at the two approvals, the dissent and the final `REJECT`.
+2. The 11:42 loan is already in the form. Click **Analyze**. Point at the two approvals, the dissent, the final `REJECT`, and the receipt line "Without the Fraud desk: APPROVE".
 3. Set **Fraud Desk** emphasis to 0 and analyze again. The answer flips to `APPROVE`. That is what ignoring the dissenter costs.
 4. Put emphasis back, set KYC to `FAILED`, select `APPROVE`. It still rejects.
-5. Show `results/training_curve.png` and `results/evaluation.png`.
+5. Make it an honest loan with one problem: KYC `VERIFIED`, action Auto, loan 200,000, consistency 0.9, volatility 0.3, term 30. The receipt names the broken rule and the fix: a 25-year term.
+6. Show the dissent table in the README and `results/evaluation.png`.
 
 ## Why it is different
 
@@ -38,6 +41,8 @@ Most automated lending gives you one model and one score. When it is wrong, nobo
 |---|---|---|---|
 | Shows disagreement | No | Yes | Yes, logged with reasons |
 | Adapts who it trusts | No | No | Learned per applicant and portfolio |
+| Knows what dissent is worth | No | No | Measured per loan in simulation |
+| Explains by re-running the decision | Rarely | Rarely | Reasons, pivots and recourse |
 | Knows capital is finite | Rarely | No | Yes, it is in the state |
 | Rules a model cannot outvote | Varies | Rarely | KYC and written policy |
 | Open training environment | No | No | OpenEnv, seeded, reproducible |
@@ -61,11 +66,13 @@ Most automated lending gives you one model and one score. When it is wrong, nobo
 
 **Are the LLM heads trained with RL?** Not yet. The TRL training script runs end to end, but nobody has done the GPU run. The results here use the rule-based heads.
 
-**What about bias?** Not tested yet. It needs a fair-lending review before any real use, and we would do that in shadow mode.
+**What about bias?** We audited age in simulation and publish the bad result. Among creditworthy applicants, the least approved age band gets 0.47 of the rate of the most approved one, well below the 0.80 rule of thumb. The cause is the written age policy, not the learned weights: inside policy the ratio is 0.98. A lender needs its own fair-lending review before real use.
+
+**Is it novel?** The parts are known: agent committees, debate, RL for underwriting, counterfactual explanation. We have not found the combination of learned per-loan trust, replayed receipts and a measured price of dissent, but we have only done a short search. Related work is in the README.
 
 ## Roadmap
 
 1. GRPO run for the Risk and Fraud LLM heads, then retrain the weights on their votes.
 2. Refit the simulator to one lender's historical outcomes.
-3. Fair-lending tests and adverse-action reasons.
+3. A lender's own fair-lending review, starting with the age rules.
 4. Shadow-mode pilot.

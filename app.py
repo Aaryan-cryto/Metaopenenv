@@ -102,6 +102,22 @@ def format_sub_reports(decision: Decision) -> tuple:
     return rows[:3], rows[3:6], rows[6:]
 
 
+def format_receipt(decision: Decision) -> str:
+    r = decision.receipt
+    lines = ["**Why**", *[f"- {reason}" for reason in r.reasons or ["No specialist finding on record."]]]
+    if r.pivotal:
+        lines += ["", "**Who tipped it**"] + [
+            f"- Without the {desk.removesuffix('Agent')} desk: `{outcome.value}`"
+            for desk, outcome in r.pivotal.items()
+        ]
+    if r.recourse:
+        lines += ["", "**What would change it** (any one of these, all else equal)"] + [
+            f"- {item.field.replace('_', ' ').capitalize()}: {item.current:,.0f} → {item.needed:,.0f}"
+            for item in r.recourse
+        ]
+    return "\n".join(lines)
+
+
 def format_head(decision: Decision, name: str) -> str:
     head = decision.heads.get(name)
     if head is None:
@@ -158,6 +174,7 @@ def analyze(session: dict, *inputs):
         text,
         decision.reward,
         decision.reason,
+        format_receipt(decision),
         session["dissents"],
         *portfolio_stats(session),
         decision.uncertainty,
@@ -246,10 +263,10 @@ def create_gradio_app() -> gr.Blocks:
             with gr.Row():
                 with gr.Column():
                     gr.Markdown("#### Financial Data")
-                    inp_income = gr.Number(label="Income", value=80000)
-                    inp_credit_score = gr.Number(label="Credit Score", value=750)
-                    inp_employment_years = gr.Number(label="Employment Years", value=5)
-                    inp_loan_amount = gr.Number(label="Loan Amount", value=200000)
+                    inp_income = gr.Number(label="Income", value=90000)
+                    inp_credit_score = gr.Number(label="Credit Score", value=718)
+                    inp_employment_years = gr.Number(label="Employment Years", value=8)
+                    inp_loan_amount = gr.Number(label="Loan Amount", value=480000)
                     inp_loan_type = gr.Dropdown(choices=["Personal", "Business", "Mortgage", "Auto", "Student", "Home/Land"], value="Personal", label="Loan Type")
                     inp_mortgage_value = gr.Number(label="Mortgage Value", value=0)
                     inp_loan_term = gr.Number(label="Loan Term", value=15)
@@ -258,15 +275,15 @@ def create_gradio_app() -> gr.Blocks:
                     inp_monthly_expenses = gr.Number(label="Monthly Expenses", value=3000)
                 with gr.Column():
                     gr.Markdown("#### Additional Info & Behavioral Data")
-                    inp_num_dependents = gr.Number(label="Dependents", value=2)
+                    inp_num_dependents = gr.Number(label="Dependents", value=1)
                     inp_previous_defaults = gr.Number(label="Previous Defaults", value=0)
                     inp_gst_registered = gr.Checkbox(label="GST Registered", value=False)
-                    inp_itr_filed_years = gr.Number(label="ITR Filed Years", value=4)
-                    inp_customer_score = gr.Slider(minimum=0, maximum=1, value=0.85, label="Customer Score")
-                    inp_spending_volatility = gr.Slider(minimum=0, maximum=1, value=0.4, label="Spending Volatility")
-                    inp_loan_purpose_clarity = gr.Slider(minimum=0, maximum=1, value=0.9, label="Loan Purpose Clarity")
-                    inp_application_consistency = gr.Slider(minimum=0, maximum=1, value=0.95, label="Application Consistency")
-                    inp_bank_kyc_status = gr.Dropdown(choices=["VERIFIED", "PENDING", "FAILED"], value="VERIFIED", label="Bank KYC Status")
+                    inp_itr_filed_years = gr.Number(label="ITR Filed Years", value=5)
+                    inp_customer_score = gr.Slider(minimum=0, maximum=1, value=0.8, label="Customer Score")
+                    inp_spending_volatility = gr.Slider(minimum=0, maximum=1, value=0.81, label="Spending Volatility")
+                    inp_loan_purpose_clarity = gr.Slider(minimum=0, maximum=1, value=0.5, label="Loan Purpose Clarity")
+                    inp_application_consistency = gr.Slider(minimum=0, maximum=1, value=0.27, label="Application Consistency")
+                    inp_bank_kyc_status = gr.Dropdown(choices=["VERIFIED", "PENDING", "FAILED"], value="PENDING", label="Bank KYC Status")
 
         # ── Desk emphasis ──────────────────────────
         gr.Markdown("---")
@@ -311,6 +328,9 @@ def create_gradio_app() -> gr.Blocks:
             reason_box = gr.Textbox(
                 label="📝 Reason", interactive=False
             )
+
+        gr.Markdown("### 🧾 Decision Receipt")
+        receipt_box = gr.Markdown("Analyze an applicant to see why, who tipped it and what would change it.")
 
         # ── Council Vote ───────────────────────────
         gr.Markdown("---")
@@ -442,7 +462,7 @@ def create_gradio_app() -> gr.Blocks:
                 session, financial_df, behavioral_df,
                 risk_sub_df, fraud_sub_df, policy_sub_df,
                 risk_vote_box, fraud_vote_box, policy_vote_box,
-                brain_decision_box, reward_box, reason_box, dissent_json,
+                brain_decision_box, reward_box, reason_box, receipt_box, dissent_json,
                 *portfolio_boxes, uncertainty_box, decision_id_box,
             ],
             **private,

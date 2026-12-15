@@ -1,0 +1,91 @@
+{
+  "applicants": 20000,
+  "seed": 40000,
+  "expected_profit_per_loan": {
+    "both_approve": {
+      "count": 8753,
+      "mean": 11789.430671456059,
+      "ci95": 946.11124666932
+    },
+    "engine_refuses_majority_approval": {
+      "count": 2096,
+      "mean": -86582.43678382268,
+      "ci95": 5169.6435786317825
+    },
+    "engine_approves_against_majority": {
+      "count": 939,
+      "mean": 6719.381352424214,
+      "ci95": 2391.276064401358
+    },
+    "neither_approves": {
+      "count": 1298,
+      "mean": -78124.4773968378,
+      "ci95": 6858.958333498806
+    }
+  },
+  "age": {
+    "all": {
+      "bands": {
+        "18-29": {
+          "applicants": 4082,
+          "approval_rate": 0.44243018128368444
+        },
+        "30-39": {
+          "applicants": 6663,
+          "approval_rate": 0.5626594627044875
+        },
+        "40-49": {
+          "applicants": 6163,
+          "approval_rate": 0.539023202985559
+        },
+        "50-65": {
+          "applicants": 3092,
+          "approval_rate": 0.26358344113842175
+        }
+      },
+      "adverse_impact_ratio": 0.46845998087631474
+    },
+    "creditworthy": {
+      "bands": {
+        "18-29": {
+          "applicants": 2778,
+          "approval_rate": 0.5493160547156227
+        },
+        "30-39": {
+          "applicants": 4720,
+          "approval_rate": 0.6817796610169492
+        },
+        "40-49": {
+          "applicants": 4290,
+          "approval_rate": 0.6636363636363637
+        },
+        "50-65": {
+          "applicants": 2159,
+          "approval_rate": 0.3200555812876332
+        }
+      },
+      "adverse_impact_ratio": 0.4694413746667584
+    },
+    "creditworthy_within_policy": {
+      "bands": {
+        "18-29": {
+          "applicants": 1695,
+          "approval_rate": 0.9002949852507375
+        },
+        "30-39": {
+          "applicants": 3614,
+          "approval_rate": 0.8904261206419479
+        },
+        "40-49": {
+          "applicants": 3218,
+          "approval_rate": 0.884711000621504
+        },
+        "50-65": {
+          "applicants": 781,
+          "approval_rate": 0.8847631241997439
+        }
+      },
+      "adverse_impact_ratio": 0.9826901350284726
+    }
+  }
+}
