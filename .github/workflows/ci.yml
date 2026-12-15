@@ -8,7 +8,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --frozen
       - run: uv run ruff check .
@@ -20,9 +20,9 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: docker build -t sententia .
       - name: Container answers on /health
         run: |
-          docker run -d --name s -p 7860:7860 sententia
-          timeout 90 sh -c 'until curl -sf localhost:7860/health; do sleep 2; done' || (docker logs s; exit 1)
+          docker run -d --name sententia -p 7860:7860 sententia
+          timeout 90 sh -c 'until curl -sf localhost:7860/health; do sleep 2; done' || (docker logs sententia; exit 1)
