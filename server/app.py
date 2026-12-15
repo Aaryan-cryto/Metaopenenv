@@ -85,13 +85,18 @@ class DecideRequest(BaseModel):
     override: Optional[LoanAction] = Field(
         default=None, description="Operator decision; cannot override a failed KYC"
     )
+    documents_verified: bool = Field(
+        default=False, description="True when the applicant returns after REQUEST_MORE_INFO"
+    )
 
 
 @app.post("/decide", response_model=Decision, tags=["Underwriting"])
 @limiter.limit(os.getenv("DECIDE_RATE_LIMIT", "30/minute"))
 def decide(body: DecideRequest, request: Request) -> Decision:
     """Underwrite one application with the full council and the trained engine."""
-    return decide_application(body.applicant, None, body.multipliers, body.override)
+    return decide_application(
+        body.applicant, None, body.multipliers, body.override, body.documents_verified
+    )
 
 
 def main(host: str = "0.0.0.0", port: int = 8000) -> None:

@@ -12,9 +12,9 @@ pinned: false
 
 **A credit committee of AI agents where disagreement is the product, not the noise.**
 
-Most multi-agent systems vote and throw the minority away. Sententia keeps the argument. It learns which desk to trust for each loan, shows who tipped the decision, and measures in money what listening to the dissenter was worth.
+Most multi-agent systems vote and throw the minority away. Sententia keeps the argument. It learns which desk to trust for each loan, proves which approvals are safe to automate, and shows who tipped every decision.
 
-[Pitch](docs/PITCH.md) · [Quick start](#quick-start) · [Hackathon write-up](sententia-blog.md)
+[**The model, explained**](docs/MODEL.md) · [Literature review and method](docs/RESEARCH.md) · [Pitch](docs/PITCH.md) · [Quick start](#quick-start) · [Hackathon write-up](sententia-blog.md)
 
 ## The loan at 11:42 pm
 
@@ -22,7 +22,7 @@ Credit score 718, eight years in one job, no defaults. The Risk desk approves. T
 
 ![Decision receipt for the 11:42 pm loan](docs/receipt.jpg)
 
-## Workflow: deliberate, weigh, account, learn
+## Workflow: deliberate, weigh, certify, account, learn
 
 ```mermaid
 flowchart TB
@@ -44,21 +44,23 @@ flowchart TB
         RULES -- yes --> STOP
     end
 
-    subgraph O["DECISION"]
-        direction TB
-        APPROVE(["APPROVE"])
-        MORE(["REQUEST MORE INFO<br/>same applicant returns, verified"])
-        REJECT(["REJECT"])
+    subgraph C["3 · CERTIFY: council approvals are checked before automation"]
+        direction LR
+        ASK{"Approved, and under<br/>the certified limit?"}
+        AUTO["<b>Automate</b><br/>defaults at most 10%,<br/>with 90% confidence"]
+        HUMAN["<b>A person decides</b><br/>the evidence is<br/>not strong enough"]
+        ASK -- yes --> AUTO
+        ASK -- no --> HUMAN
     end
 
-    subgraph A["3 · ACCOUNT: every decision leaves a receipt"]
+    subgraph A["4 · ACCOUNT: every decision leaves a receipt"]
         direction TB
         WHY["<b>Why</b><br/>findings behind<br/>the outcome"]
         WHO["<b>Who tipped it</b><br/>silence each desk<br/>and decide again"]
         HOW["<b>What would change it</b><br/>smallest change that<br/>gets an approval"]
     end
 
-    subgraph L["4 · LEARN FROM THE ARGUMENT"]
+    subgraph L["5 · LEARN FROM THE ARGUMENT"]
         direction TB
         LEDGER[("Dissent ledger<br/>and decision trace")]
         WORTH["<b>Price of dissent</b><br/>was the minority right,<br/>and what was it worth?"]
@@ -67,35 +69,59 @@ flowchart TB
 
     APP --> D
     D == "votes, confidence, reasons" ==> W
-    W ==> O
-    O ==> A
+    W == "APPROVE, REJECT or REQUEST MORE INFO" ==> C
+    C ==> A
     A ==> L
 
     classDef desk fill:#E3EEF1,stroke:#1F6F8B,color:#12262B
     classDef weigh fill:#FBEBD3,stroke:#B86E00,color:#12262B
     classDef out fill:#12262B,stroke:#12262B,color:#F3F6F5
+    classDef cert fill:#E4E7F5,stroke:#4A5BA8,color:#12262B
     classDef account fill:#E6F0E4,stroke:#3E7C3A,color:#12262B
     classDef learn fill:#EFE6F3,stroke:#7A4B91,color:#12262B
     class RISK,FRAUD,POLICY desk
     class RULES,TRUST,STOP weigh
-    class APP,APPROVE,MORE,REJECT out
+    class APP out
+    class ASK,AUTO,HUMAN cert
     class WHY,WHO,HOW account
     class LEDGER,WORTH,FAIR learn
     style D fill:transparent,stroke:#1F6F8B
     style W fill:transparent,stroke:#B86E00
-    style O fill:transparent,stroke:#7D8F94
+    style C fill:transparent,stroke:#4A5BA8
     style A fill:transparent,stroke:#3E7C3A
     style L fill:transparent,stroke:#7A4B91
 ```
 
-Step 4 runs on simulated applicants, where the true outcome is known. It reports; it does not retrain anything.
+Rejections and document requests pass through step 3 unchanged. Step 5 runs on simulated applicants, where the true outcome is known. It reports; it does not retrain anything.
 
 | Step | What is different here | Where |
 |---|---|---|
 | **Learned trust** | A network sets how loud each desk speaks, but it can only choose an outcome some desk argued for. | [`brain/dynamic_weight_net.py`](brain/dynamic_weight_net.py) |
+| **Rotating chair certificate** | The desks' own disagreements are the experiment that proves which approvals are safe, using only loans an older rule funded. | [`brain/certificate.py`](brain/certificate.py) |
 | **Decision receipt** | Pivots and recourse come from re-running the decision, not from asking a model to explain itself. Tests replay them through the real pipeline. | [`server/receipt.py`](server/receipt.py) |
 | **Price of dissent** | Siding with a minority has a measured value, loan by loan. | [`scripts/audit.py`](scripts/audit.py) |
 | **No coaching for fraud** | If strong fraud signals are present, the receipt gives reasons but no advice on how to get approved. | [`server/receipt.py`](server/receipt.py) |
+
+## The research gap it fills
+
+A committee that learns whom to trust approves loans the old rule turned down, and the lender's book holds no outcomes for those. So nobody can say how often the new approvals will default until the money is gone.
+
+Papers on agent committees skip this, because their test questions have known answers. Papers on certifying automation with missing outcomes pay for separate random audits. **Our idea: let chance pick which desk decides while the book is collected.** The engine can only pick an outcome some desk voted for, so every loan it wants had a known chance of being in the book. No loan that all three desks refused is ever funded for data.
+
+![Broken promises and automation by design](results/certificate.png)
+
+500 simulated books per row, 25,000 applicants each. The promise: at most 10% of automated approvals default, with 90% confidence.
+
+| How the book was collected and used | Broken promises | Approvals automated |
+|---|---:|---:|
+| **Rotating chair (ours)** | **2.0%** | **79.3%** |
+| Old majority rule, treated as if complete | 13.8% | 85.7% |
+| Old majority rule plus 10% random audits | 1.2% | 55.6% |
+| Every outcome known (not possible in practice) | 1.0% | 82.4% |
+
+The old book breaks its promise because it never contains 15.5% of the loans the engine approves, and those default at 18.4%. In the shipped certificate, approvals sent to a person default at 32.3%, and automated ones at 9.3%.
+
+Not everything worked. We expected dissent to show which approvals are risky, and it did not: counting dissenting desks automates only 19.8% of approvals. [Full review, proof sketch and negative results](docs/RESEARCH.md).
 
 ## What dissent is worth
 
@@ -299,7 +325,8 @@ Use the client or `/ws` for episodes. OpenEnv's plain HTTP `/reset` and `/step` 
 ```bash
 uv run python scripts/train_grpo.py
 uv run --extra plots python scripts/evaluate.py
-uv run python scripts/audit.py     # dissent and age audit, no training
+uv run python scripts/audit.py     # dissent and age audit
+uv run --extra plots python scripts/certify.py --experiments   # about 90 seconds
 uv run pytest
 ```
 
@@ -309,12 +336,12 @@ The extra runs in the results use `--seed 1` and `--seed 2` with their own `--ou
 
 ```
 agents/      Level 1 checks, Level 2 heads, voting and dissent
-brain/       state vector, weight network, GRPO trainer, evaluation, rubric reward
+brain/       state vector, weight network, certificate, GRPO trainer, evaluation, rubric reward
 env/         applicant simulator, rubric tasks, portfolio task
 server/      OpenEnv server, /decide, decision receipts, API key check
 app.py       Gradio UI mounted on the same server
-scripts/     evaluate, audit, inference, train_grpo, train_grpo_llm
-checkpoints/ trained weight network (JSON)
+scripts/     certify, evaluate, audit, inference, train_grpo, train_grpo_llm
+checkpoints/ trained weight network and its certificate (JSON)
 ```
 
 ## Operations
@@ -325,6 +352,7 @@ checkpoints/ trained weight network (JSON)
 | Isolation | Each UI session and each `/ws` session has its own state. |
 | LLM failure | A timeout, an error or a reply without a decision puts that head on its rules for that vote. Each vote records `llm` or `rules`. |
 | Learned weights and LLMs | The network was trained on rule-based votes, so any LLM vote switches that decision to confidence weighting. `DYNAMIC_WEIGHT_USE_NEURAL=true` overrides this. |
+| Certificate | Tied to the exact engine weights. If they change, every approval goes to a person until you run `scripts/certify.py`. It covers first looks, rule-based votes and neutral settings. Collateral auto-approvals skip the council and are not covered. |
 | Audit | `logs/rl_trace.jsonl` holds one line per decision, without raw applicant fields. Mortgage-mode approvals are logged without votes, because the council is skipped. Mount a volume to keep it. |
 | Health | `GET /health`, also used by the container health check. |
 | CI | Lint, tests, `openenv validate`, a short training run, and a container build with a health check. |
@@ -332,20 +360,13 @@ checkpoints/ trained weight network (JSON)
 ## Limits
 
 - **Simulated outcomes.** Default, fraud and recovery rates are assumptions. Before real use, refit the simulator or retrain on a lender's own outcomes, then validate on loans the model never saw.
+- **The shipped certificate comes from a simulated book.** A lender must issue its own from real outcomes. It promises a group default rate, not money lost or any single loan.
 - **Trained for profit, not the rubric.** On the rubric-graded `hard` task the trained engine scores 0.45, about the same as confidence weighting (0.47); the best possible is 0.59.
 - **Fairness is only tested in simulation, and only for age.** The inherited age rules fail the four-fifths check above. Receipts give reasons and recourse, but they are not legally reviewed adverse-action notices.
 - **Single process.** Rate limits and logs are local to one container.
 
 ## Related work
 
-Credit committees of agents, structured debate, RL for underwriting and counterfactual explanation all exist on their own. The closest published work we found:
-
-- [MASCA](https://arxiv.org/abs/2507.22758): layered LLM agents for credit assessment.
-- [Structured debate for corporate credit](https://arxiv.org/abs/2510.17108): agents argue both sides of a credit case.
-- [FinCom](https://arxiv.org/abs/2606.00939): financial agents must critique or commit.
-- [ARGORA](https://arxiv.org/abs/2601.21533): removes arguments and recomputes the outcome to see which ones mattered.
-- [RL in credit scoring and underwriting](https://arxiv.org/abs/2212.07632): underwriting framed as reinforcement learning.
-
-In a short search we did not find one that combines learned per-loan trust, replayed decision receipts and a measured price of dissent in an open environment. That is not a full literature review.
+The closest published work is [Conformal Social Choice](https://arxiv.org/abs/2604.07667) (agents that act or escalate, with a guarantee, where answers are known), [audit capacity for fraud automation](https://arxiv.org/abs/2608.08577) (certified automation from separate random audits) and [CreditAgent](https://www.preprints.org/manuscript/202605.0599) (learned fusion of credit agents). We did not find one that certifies a learning committee from its own randomized votes, but our review was short. [Gap table and 25+ references](docs/RESEARCH.md).
 
 Built at the Meta PyTorch OpenEnv Hackathon × Scaler School of Technology.

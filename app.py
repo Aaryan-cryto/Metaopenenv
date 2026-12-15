@@ -153,6 +153,8 @@ def analyze(session: dict, *inputs):
     )
 
     text = f"⚖️ FINAL DECISION: {decision.action.value}\n{DECIDED_BY[decision.decided_by]}"
+    if decision.review_note:
+        text += f"\n{'👤 Needs a person' if decision.needs_review else '✅ May be automated'}: {decision.review_note}"
     if decision.council_recommendation:
         agreed = decision.action == decision.council_recommendation
         text += (

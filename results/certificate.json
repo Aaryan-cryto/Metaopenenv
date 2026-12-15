@@ -1,0 +1,154 @@
+{
+  "alpha": 0.1,
+  "delta": 0.1,
+  "trials": 500,
+  "shipped": {
+    "approvals_automated": 0.8531825153374233,
+    "true_default_rate": 0.0927488749192672,
+    "default_rate_without_certificate": 0.12658204574205284,
+    "default_rate_of_held_back": 0.32319261873181626,
+    "held_back_per_1000_applicants": 47.862500000000004
+  },
+  "designs": {
+    "chair, weighted (ours)": {
+      "broken_promises": 0.02,
+      "approvals_automated": 0.7925022239263804,
+      "default_rate": 0.08304402158604003,
+      "nothing_certified": 0.0,
+      "profit_per_1000_applicants": 3847926.529363039
+    },
+    "chair, unweighted": {
+      "broken_promises": 0.048,
+      "approvals_automated": 0.8279988496932515,
+      "default_rate": 0.08865764382449244,
+      "nothing_certified": 0.008,
+      "profit_per_1000_applicants": 3806215.7295265133
+    },
+    "majority book, unweighted": {
+      "broken_promises": 0.138,
+      "approvals_automated": 0.8569753067484662,
+      "default_rate": 0.09192905411528189,
+      "nothing_certified": 0.0,
+      "profit_per_1000_applicants": 3830802.671804575
+    },
+    "random audit, weighted": {
+      "broken_promises": 0.012,
+      "approvals_automated": 0.5562322852760735,
+      "default_rate": 0.06641037676091574,
+      "nothing_certified": 0.104,
+      "profit_per_1000_applicants": 2987613.961683316
+    },
+    "all outcomes known": {
+      "broken_promises": 0.01,
+      "approvals_automated": 0.8241953987730061,
+      "default_rate": 0.08586605313978578,
+      "nothing_certified": 0.0,
+      "profit_per_1000_applicants": 3912341.2109601516
+    }
+  },
+  "book_size": {
+    "5000": {
+      "broken_promises": 0.0,
+      "approvals_automated": 0.060090720858895705,
+      "default_rate": 0.061467751104241394,
+      "nothing_certified": 0.868,
+      "profit_per_1000_applicants": 341754.777077527
+    },
+    "10000": {
+      "broken_promises": 0.006,
+      "approvals_automated": 0.3195841257668712,
+      "default_rate": 0.05879135573035071,
+      "nothing_certified": 0.35,
+      "profit_per_1000_applicants": 1818722.4075151095
+    },
+    "25000": {
+      "broken_promises": 0.02,
+      "approvals_automated": 0.7925022239263804,
+      "default_rate": 0.08304402158604003,
+      "nothing_certified": 0.0,
+      "profit_per_1000_applicants": 3847926.529363039
+    },
+    "50000": {
+      "broken_promises": 0.022,
+      "approvals_automated": 0.8269613496932515,
+      "default_rate": 0.08612282246297599,
+      "nothing_certified": 0.0,
+      "profit_per_1000_applicants": 3916246.2321993285
+    },
+    "25000, alpha 0.08": {
+      "broken_promises": 0.034,
+      "approvals_automated": 0.5877226993865031,
+      "default_rate": 0.06289727994985733,
+      "nothing_certified": 0.022,
+      "profit_per_1000_applicants": 3355453.1232116576
+    }
+  },
+  "scores": {
+    "certified": {
+      "broken_promises": 0.02,
+      "approvals_automated": 0.7925022239263804,
+      "default_rate": 0.08304402158604003,
+      "nothing_certified": 0.0,
+      "profit_per_1000_applicants": 3847926.529363039
+    },
+    "applicant_only": {
+      "broken_promises": 0.018,
+      "approvals_automated": 0.7916323619631902,
+      "default_rate": 0.08276965311026023,
+      "nothing_certified": 0.0,
+      "profit_per_1000_applicants": 3847412.310827975
+    },
+    "trust": {
+      "broken_promises": 0.034,
+      "approvals_automated": 0.26565053680981593,
+      "default_rate": 0.0928656753369645,
+      "nothing_certified": 0.588,
+      "profit_per_1000_applicants": 1146852.3316444727
+    },
+    "agree": {
+      "broken_promises": 0.022,
+      "approvals_automated": 0.19841618098159508,
+      "default_rate": 0.09378741708084214,
+      "nothing_certified": 0.686,
+      "profit_per_1000_applicants": 827166.0229000687
+    }
+  },
+  "never_seen_by_majority_book": {
+    "share_of_engine_approvals": 0.1554447852760736,
+    "default_rate": 0.18420095416018936
+  },
+  "collection_cost": {
+    "majority": {
+      "profit_per_1000": -7083903.788652088,
+      "funded_per_1000": 410.5,
+      "funded_that_no_desk_approved_per_1000": 0.0
+    },
+    "chair": {
+      "profit_per_1000": -4604849.551883897,
+      "funded_per_1000": 353.6808535113931,
+      "funded_that_no_desk_approved_per_1000": 0.0
+    },
+    "audit": {
+      "profit_per_1000": -7658372.010971141,
+      "funded_per_1000": 428.43125,
+      "funded_that_no_desk_approved_per_1000": 3.8425000000000002
+    }
+  },
+  "shift": {
+    "no_change": {
+      "true_default_rate": 0.0927488749192672,
+      "alarms_within_2000_loans": 0.016666666666666666,
+      "median_loans_to_alarm": 89.0
+    },
+    "fraud_doubles": {
+      "true_default_rate": 0.10460799514682588,
+      "alarms_within_2000_loans": 0.1,
+      "median_loans_to_alarm": 797.5
+    },
+    "recession": {
+      "true_default_rate": 0.18517380522053165,
+      "alarms_within_2000_loans": 1.0,
+      "median_loans_to_alarm": 111.0
+    }
+  }
+}

@@ -1,13 +1,14 @@
 """Decide one real application: the code path behind both /decide and the UI."""
 
 import os
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from pydantic import BaseModel
 
 from agents.sub_agents.risk.credit_analyst import SubAgentReport
 from agents.voting import DissentLog
+from brain.certificate import Certificate, risk_features, vote_propensity
 from brain.dynamic_weight_net import DynamicWeightDecisionEngine
 from brain.state_builder import PortfolioState, build_state_vector
 from brain.trace_buffer import TraceLog, TraceRecord
@@ -18,6 +19,7 @@ from env.observation import LoanObservation
 from server.receipt import Receipt, build_receipt
 
 engine = DynamicWeightDecisionEngine.from_env()
+certificate = Certificate.load()
 trace_log = TraceLog(
     path=os.getenv("RL_TRACE_PATH", "logs/rl_trace.jsonl"),
     enabled=os.getenv("RL_TRACE_ENABLED", "true").lower() == "true",
@@ -45,6 +47,35 @@ class Decision(BaseModel):
     reward: float
     reason: str
     receipt: Receipt = Receipt()
+    needs_review: bool = False  # an approval a person should confirm first
+    review_note: str = ""
+
+
+def review_approval(obs, council, multipliers, documents_verified) -> Tuple[bool, str]:
+    """
+    May this approval skip a person? Only inside the population the certificate
+    was issued for: first looks, rule-based votes, the engine on neutral settings
+    with an empty portfolio.
+    """
+    if certificate is None:
+        return True, "No valid certificate for these engine weights."
+    if documents_verified:
+        return True, "Second look: approvals after a document request go to a person."
+    if "llm" in council.agent_source.values():
+        return True, "An LLM voted; the certificate covers rule-based votes only."
+    if multipliers and len(set(multipliers.values())) > 1:
+        return True, "Desk emphasis was changed by hand."
+    fresh = PortfolioState()
+    result = engine.decide(obs, council, fresh)
+    weight = 1 / max(vote_propensity(council, LoanAction.APPROVE), 1e-9)
+    if result.action != LoanAction.APPROVE or not certificate.covers(
+        risk_features(obs, council, fresh, result), weight
+    ):
+        return True, "Risk score is above the certified limit."
+    return False, (
+        f"Certified: default rate among these approvals is at most {certificate.alpha:.0%}, "
+        f"with {1 - certificate.delta:.0%} confidence, on the simulated book."
+    )
 
 
 def decide_application(
@@ -52,6 +83,7 @@ def decide_application(
     portfolio: Optional[PortfolioState] = None,
     multipliers: Optional[Dict[str, float]] = None,
     override: Optional[LoanAction] = None,
+    documents_verified: bool = False,
 ) -> Decision:
     """
     Run the three-level pipeline. An operator override beats everything except
@@ -62,6 +94,7 @@ def decide_application(
     if portfolio is not None:
         env.portfolio = portfolio
         env.episode = portfolio.total_decisions
+    env.portfolio.info_requested = documents_verified
     env.set_observation(obs)
     decision_id = str(uuid4())
 
@@ -87,6 +120,10 @@ def decide_application(
         decided_by = result.veto
     if override is not None and result.veto != "kyc_veto":
         action, decided_by = override, "operator"
+
+    needs_review, review_note = False, ""
+    if action == LoanAction.APPROVE and decided_by != "operator":
+        needs_review, review_note = review_approval(obs, council, multipliers, documents_verified)
 
     # Before step(): deciding the applicant moves the portfolio state.
     receipt = build_receipt(
@@ -126,4 +163,6 @@ def decide_application(
         reward=reward,
         reason=info["reason"],
         receipt=receipt,
+        needs_review=needs_review,
+        review_note=review_note,
     )

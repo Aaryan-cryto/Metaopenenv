@@ -18,6 +18,7 @@ from env.observation import LoanObservation
 
 LOAN_TYPES = ("Personal", "Business", "Mortgage", "Auto", "Student", "Home/Land")
 FRAUD_RATE = 0.12
+BASE_DEFAULT_LOGIT = -2.1  # raise it to simulate a recession
 
 
 @dataclass(frozen=True)
@@ -81,7 +82,7 @@ class SyntheticDataGenerator:
         installment = loan_amount / (loan_term * 12)
         burden = (installment + monthly_expenses) / (income / 12) + 0.3 * existing_debt / income
         logit = (
-            -2.1
+            BASE_DEFAULT_LOGIT
             - 1.0 * (credit_score - 660) / 75
             + 2.2 * (burden - 0.75)
             + 0.5 * previous_defaults
