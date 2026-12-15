@@ -2,18 +2,19 @@
 Main Loan Approval Environment.
 
 Orchestrates the three-level agent hierarchy:
-  Level 1: 9 sub-agents (rule-based with LLM enhancements)
-  Level 2: 3 head agents (Fine-tuned HF models via InferenceClient)
-  Level 3: Weighted decision engine (final decision)
+  Level 1: 9 sub-agents (rule-based, no network)
+  Level 2: 3 head agents (fine-tuned HF models, rule-based without a token)
+  Level 3: Weighted decision engine (final decision, lives in brain/)
+
+Task levels easy, medium and hard are one decision per episode, graded by a
+rubric. The sequential, outcome-based task is env/portfolio_env.py.
 """
 
-import json
-import os
+import logging
 from typing import Optional, Tuple
 
-from dotenv import load_dotenv
-
 from agents.council.fraud_agent import FraudAgent
+from agents.council.llm import HeadLLM
 from agents.council.policy_agent import PolicyAgent
 from agents.council.risk_agent import RiskAgent
 from agents.sub_agents.fraud.consistency_checker import ConsistencyCheckerAgent
@@ -25,117 +26,82 @@ from agents.sub_agents.policy.term_validator import TermValidatorAgent
 from agents.sub_agents.risk.credit_analyst import CreditAnalystAgent
 from agents.sub_agents.risk.debt_analyzer import DebtAnalyzerAgent
 from agents.sub_agents.risk.income_verifier import IncomeVerifierAgent
-from agents.voting import VoteResult, VotingEngine
-from brain.state_builder import PortfolioState
+from agents.voting import DISSENT_LOG_PATH, VoteResult, VotingEngine, read_dissent_log
 from brain.reward_shaper import calculate_shaped_reward
+from brain.state_builder import PortfolioState
 from env.action import LoanAction
-from env.grader import EasyGrader, HardGrader, MediumGrader
+from env.data_generator import SyntheticDataGenerator
+from env.grader import (
+    EasyGrader,
+    HardGrader,
+    MediumGrader,
+    fraud_score,
+    is_mortgage_mode,
+    is_strong_fraud,
+    risk_score,
+)
 from env.observation import LoanObservation
 
-load_dotenv()
-
-
-def _env_secret(name: str) -> str:
-    """Load env var and normalize surrounding whitespace/quotes."""
-    raw = os.getenv(name, "")
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-        value = value[1:-1].strip()
-    return value
-
-
-def _get_fraud_score(obs: LoanObservation) -> int:
-    """Calculate raw fraud score from observation."""
-    score = 0
-    if obs.spending_volatility > 0.7 and obs.loan_amount > 3 * obs.income:
-        score += 1
-    if obs.employment_years <= 1 and obs.loan_amount > 200000:
-        score += 1
-    if obs.income < 40000 and obs.loan_amount > 300000:
-        score += 1
-    return score
+logger = logging.getLogger(__name__)
 
 
 class LoanApprovalEnv:
     """
-    OpenEnv-compliant loan approval environment.
+    Loan approval environment with a Gym-style reset/step contract.
 
-    Manages the full pipeline:
-      1. Data generation
-      2. Sub-agent analysis (rule-based)
-      3. Head agent voting (GPT-4o-mini / fallback)
-      4. Grading and reward calculation
+    use_llm=False keeps every head on its deterministic rules, which is what
+    training and tests use. log_dissent=False keeps rollouts off the disk.
     """
 
     def __init__(
         self,
         task_level: str = "hard",
         seed: int = 42,
+        use_llm: bool = True,
+        log_dissent: bool = True,
     ):
         self.task_level = task_level
         self.episode = 0
+        self.generator = SyntheticDataGenerator(seed)
         self.current_obs: Optional[LoanObservation] = None
         self.portfolio = PortfolioState()
-        self.dissent_context = "No dissent history yet."
+        self.log_dissent = log_dissent
 
+        # Level 1: sub-agents by desk
+        self.desks = {
+            "risk": [CreditAnalystAgent(), IncomeVerifierAgent(), DebtAnalyzerAgent()],
+            "fraud": [PatternCheckerAgent(), ConsistencyCheckerAgent(), IdentityVerifierAgent()],
+            "policy": [ComplianceOfficerAgent(), TermValidatorAgent(), LTVCheckerAgent()],
+        }
 
+        # Level 2: council heads
+        def llm(prefix: str, default_model: str) -> Optional[HeadLLM]:
+            return HeadLLM.from_env(prefix, default_model) if use_llm else None
 
-        # ── ENSEMBLE MODEL PIPELINE ──────────────────────────
-        # Each council head agent is wired to a fine-tuned model on Hugging Face:
-        #   RiskAgent   → Qwen 2.5
-        #   PolicyAgent → Mistral 7B
-        #   FraudAgent  → Llama 3
-        #
-        # Inference is performed using huggingface_hub.InferenceClient
-        # with the HF_TOKEN secret.
-        # ──────────────────────────────────────────────────────
-        self.token = _env_secret("HF_TOKEN")
-        self.demo_mode = not self.token
+        self.heads = {
+            "risk": RiskAgent(llm("RISK", "Keva1ya/qwen-risk-merged")),
+            "fraud": FraudAgent(llm("FRAUD", "Keva1ya/qwen-2.5-fraud")),
+            "policy": PolicyAgent(llm("POLICY", "Keva1ya/mistral-risk-model")),
+        }
+        # Demo mode: at least one head has no LLM behind it.
+        self.demo_mode = any(head.llm is None for head in self.heads.values())
 
-        if self.demo_mode:
-            print(
-                "DEMO MODE: No HF_TOKEN found. "
-                "Council agents using rule-based fallback."
-            )
+        self.voting_engine = VotingEngine(DISSENT_LOG_PATH if log_dissent else None)
+        self.grader = {"easy": EasyGrader, "medium": MediumGrader}.get(
+            task_level, HardGrader
+        )()
 
-        # Level 1: Sub-agents (all rule-based, no LLM)
-        self.credit_analyst = CreditAnalystAgent()
-        self.income_verifier = IncomeVerifierAgent()
-        self.debt_analyzer = DebtAnalyzerAgent()
-        self.pattern_checker = PatternCheckerAgent()
-        self.consistency_checker = ConsistencyCheckerAgent()
-        self.identity_verifier = IdentityVerifierAgent()
-        
-        # Policy sub-agents (rule-based)
-        self.compliance_officer = ComplianceOfficerAgent()
-        self.term_validator = TermValidatorAgent()
-        self.ltv_checker = LTVCheckerAgent()
-
-        # Level 2: Head agents (direct InferenceClient wrappers)
-        self.risk_agent = RiskAgent()
-        self.fraud_agent = FraudAgent()
-        self.policy_agent = PolicyAgent()
-
-        # Voting engine
-        self.voting_engine = VotingEngine()
-
-        # Grader selection
-        if task_level == "easy":
-            self.grader = EasyGrader()
-        elif task_level == "medium":
-            self.grader = MediumGrader()
-        else:
-            self.grader = HardGrader()
-
-    def reset(self) -> LoanObservation:
-        """Reset environment: prepare for next episode. User must call set_observation."""
+    def reset(self, seed: Optional[int] = None) -> LoanObservation:
+        """Start an episode with a new synthetic applicant."""
+        if seed is not None:
+            self.generator = SyntheticDataGenerator(seed)
         self.episode += 1
-        self.current_obs = None
-        self.dissent_context = self._load_dissent_context()
+        self.current_obs = self.generator.generate().obs
         return self.current_obs
 
-    def set_observation(self, obs: LoanObservation):
-        """Manually inject applicant data into the environment."""
+    def set_observation(self, obs: LoanObservation) -> None:
+        """Start an episode with a real applicant instead of a synthetic one."""
+        self.episode += 1
         self.current_obs = obs
 
     def get_council_recommendation(self) -> VoteResult:
@@ -143,228 +109,88 @@ class LoanApprovalEnv:
         Run the full Level 1 + Level 2 pipeline.
         Returns VoteResult which is a RECOMMENDATION, not final.
         """
-        if self.current_obs is None:
-            raise RuntimeError("No current observation. Call reset() first.")
+        obs = self._require_obs()
+        dissent_context = self._dissent_context()
 
-        obs = self.current_obs
+        votes, all_sub_reports = [], []
+        for desk, sub_agents in self.desks.items():
+            reports = [agent.analyze(obs) for agent in sub_agents]
+            all_sub_reports += reports
+            votes.append(self.heads[desk].evaluate(obs, reports, dissent_context))
 
-        # Level 1: Run all 9 sub-agents
-        credit_r = self.credit_analyst.analyze(obs)
-        income_r = self.income_verifier.analyze(obs)
-        debt_r = self.debt_analyzer.analyze(obs)
-        pattern_r = self.pattern_checker.analyze(obs)
-        consistency_r = self.consistency_checker.analyze(obs)
-        identity_r = self.identity_verifier.analyze(obs)
-        compliance_r = self.compliance_officer.analyze(obs)
-        term_r = self.term_validator.analyze(obs)
-        ltv_r = self.ltv_checker.analyze(obs)
-
-        all_sub_reports = [
-            credit_r, income_r, debt_r,
-            pattern_r, consistency_r, identity_r,
-            compliance_r, term_r, ltv_r,
-        ]
-
-        # Level 2: Run head agents
-        risk_vote = self.risk_agent.evaluate(
-            obs, [credit_r, income_r, debt_r], self.dissent_context
-        )
-        fraud_vote = self.fraud_agent.evaluate(
-            obs, [pattern_r, consistency_r, identity_r], self.dissent_context
-        )
-        policy_vote = self.policy_agent.evaluate(
-            obs, [compliance_r, term_r, ltv_r], self.dissent_context
-        )
-
-        votes = [risk_vote, fraud_vote, policy_vote]
-
-        # Run voting engine
         vote_result = self.voting_engine.run_vote(votes, self.episode)
         vote_result.all_sub_reports = all_sub_reports
-
         return vote_result
 
-    def step(self, action: LoanAction, council_result: Optional[VoteResult] = None) -> Tuple[LoanObservation, float, bool, dict]:
+    def step(self, action: LoanAction) -> Tuple[LoanObservation, float, bool, dict]:
         """
-        Execute one step in the environment.
-        Returns (next_obs, reward, done, info).
-        done is always False (continuous environment).
+        Decide the current applicant.
+        Returns (obs, reward, done, info). done is always True: the rubric
+        tasks are one decision long, so call reset() for the next applicant.
         """
-        obs = self.current_obs
+        obs = self._require_obs()
+        info = {"mode": "normal", "episode": self.episode}
 
-        # ── MORTGAGE_MODE check (first, before anything) ──
-        if obs.mortgage_value >= 1.3 * obs.loan_amount:
+        if is_mortgage_mode(obs):
             reward = 1.0 if action == LoanAction.APPROVE else 0.0
-            self._print_log(
-                action, reward, obs,
+            info.update(
                 mode="mortgage_mode",
-                council_result=None,
+                reason=f"collateral={obs.mortgage_value:.0f} covers 1.3x loan",
             )
-            self.portfolio.update(action.value, reward)
-            next_obs = self.reset()
-            return (
-                next_obs,
-                reward,
-                False,
-                {
-                    "mode": "mortgage_mode",
-                    "vote_result": None,
-                    "episode": self.episode,
-                },
-            )
-
-        # ── EASY / MEDIUM (no council needed) ────────────
-        if self.task_level in ["easy", "medium"]:
-            reward_output = self.grader.grade(obs, action)
-            reward = reward_output.score
-            self._print_log(
-                action, reward, obs,
-                mode="normal",
-                council_result=None,
-            )
-            self.portfolio.update(action.value, reward)
-            next_obs = self.reset()
-            return (
-                next_obs,
-                reward,
-                False,
-                {
-                    "mode": "normal",
-                    "episode": self.episode,
-                    "reward_output": reward_output,
-                },
+        elif self.task_level in ("easy", "medium"):
+            graded = self.grader.grade(obs, action)
+            reward = graded.score
+            info["reason"] = graded.reason
+        else:
+            financial_risk = self._get_financial_risk(obs)
+            behavioral_risk = self._get_behavioral_risk(obs)
+            graded = self.grader.grade(obs, action, financial_risk, behavioral_risk)
+            reward = calculate_shaped_reward(obs, action.value, self.task_level)
+            info.update(
+                reason=graded.reason,
+                grader_score=graded.score,
+                financial_risk=financial_risk,
+                behavioral_risk=behavioral_risk,
             )
 
-        # ── HARD: Full pipeline ──────────────────────────
-        if council_result is None:
-            council_result = self.get_council_recommendation()
-
-        financial_risk = self._get_financial_risk(obs)
-        behavioral_risk = self._get_behavioral_risk(obs)
-
-        reward_output = self.grader.grade(
-            obs, action, financial_risk, behavioral_risk
-        )
-        reward = calculate_shaped_reward(
-            obs,
-            action.value,
-            self.task_level,
-        )
-
-        self._print_log(
-            action, reward, obs,
-            mode="normal",
-            council_result=None,
-        )
         self.portfolio.update(action.value, reward)
-        next_obs = self.reset()
-
-        return (
-            next_obs,
-            reward,
-            False,
-            {
-                "mode": "normal",
-                "episode": self.episode,
-                "reward_output": reward_output,
-                "grader_score": reward_output.score,
-                "shaped_reward": reward,
-                "financial_risk": financial_risk,
-                "behavioral_risk": behavioral_risk,
-            },
+        logger.info(
+            "episode=%d task=%s mode=%s action=%s reward=%.3f",
+            self.episode, self.task_level, info["mode"], action.value, reward,
         )
+        self.current_obs = None
+        return obs, reward, True, info
 
-    def state(self) -> LoanObservation:
-        """Return current observation."""
+    def state(self) -> Optional[LoanObservation]:
+        """Return the applicant awaiting a decision, if any."""
+        return self.current_obs
+
+    def _require_obs(self) -> LoanObservation:
+        if self.current_obs is None:
+            raise RuntimeError("No applicant to decide. Call reset() first.")
         return self.current_obs
 
     def _get_financial_risk(self, obs: LoanObservation) -> str:
         """Classify financial risk level."""
-        rs = (
-            0.4 * (obs.credit_score - 300) / 550
-            + 0.3 * (obs.income - 30000) / 170000
-            + 0.2 * obs.employment_years / 40
-            + 0.1
-            * min(obs.mortgage_value / max(obs.loan_amount, 1), 2)
-            / 2
-        )
+        rs = risk_score(obs)
         if rs > 0.65:
             return "LOW"
-        elif rs > 0.4:
-            return "MODERATE"
-        else:
-            return "HIGH"
+        return "MODERATE" if rs > 0.4 else "HIGH"
 
     def _get_behavioral_risk(self, obs: LoanObservation) -> str:
         """Classify behavioral risk level."""
-        fs = _get_fraud_score(obs)
-        if fs >= 2 or obs.application_consistency < 0.3:
+        if is_strong_fraud(obs):
             return "HIGH"
-        elif fs == 1 or obs.application_consistency < 0.6:
+        if fraud_score(obs) == 1 or obs.application_consistency < 0.6:
             return "MODERATE"
         return "LOW"
 
-    def _load_dissent_context(self) -> str:
-        """Load last 5 dissent entries as context string."""
-        path = "logs/dissent_log.json"
-        if not os.path.exists(path):
-            return "No dissent history yet."
-        try:
-            with open(path, "r") as f:
-                logs = json.load(f)
-        except (json.JSONDecodeError, IOError):
-            return "No dissent history yet."
-
-        if not logs:
-            return "No dissent history yet."
-
-        recent = logs[-5:]
-        lines = []
-        for entry in recent:
-            lines.append(
-                f"Episode {entry['episode']}: "
-                f"{entry['dissenting_agent']} dissented. "
-                f"Voted {entry['minority_decision']} "
-                f"while majority voted "
-                f"{entry['majority_decision']}. "
-                f"Reason: {entry['dissent_reason']}"
-            )
-        return "\n".join(lines)
-
-    def _print_log(
-        self,
-        action: LoanAction,
-        reward: float,
-        obs: LoanObservation,
-        mode: str,
-        council_result: Optional[VoteResult],
-    ) -> None:
-        """Print formatted episode log to stdout."""
-        print(f"\n[START]")
-        print(f"Episode: {self.episode}")
-        print(f"Task: {self.task_level}")
-        print(f"Mode: {mode}")
-        print(f"{'=' * 60}")
-
-        if mode == "mortgage_mode":
-            print(f"[MORTGAGE_MODE] Auto-approved.")
-            print(
-                f"mortgage={obs.mortgage_value:.0f} "
-                f">= 1.3*loan={1.3 * obs.loan_amount:.0f}"
-            )
-
-        if council_result and council_result.dissent_log:
-            d = council_result.dissent_log
-            print(f"\n[DISSENT]")
-            print(f"  Agent: {d.dissenting_agent}")
-            print(
-                f"  Voted: {d.minority_decision} "
-                f"(majority: {d.majority_decision})"
-            )
-            print(f"  Reason: {d.dissent_reason}")
-
-        print(f"\n[STEP]")
-        print(f"  Final Engine Decision: {action.value}")
-        print(f"  Reward: {reward:.4f}")
-        print(f"[END] Episode {self.episode} Complete.")
-        print(f"{'=' * 60}")
+    def _dissent_context(self) -> str:
+        """Last 5 dissents as text for the head agents."""
+        entries = read_dissent_log(limit=5) if self.log_dissent else []
+        return "\n".join(
+            f"Episode {e['episode']}: {e['dissenting_agent']} voted "
+            f"{e['minority_decision']} against {e['majority_decision']}. "
+            f"Reason: {e['dissent_reason']}"
+            for e in entries
+        ) or "No dissent history yet."

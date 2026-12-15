@@ -2,7 +2,7 @@
 Voting Engine for the Head Agent Council.
 
 Aggregates votes from RiskAgent, FraudAgent, PolicyAgent.
-Detects dissent and logs it to logs/dissent_log.json.
+Detects dissent and logs it to logs/dissent_log.jsonl.
 Returns a VoteResult which is a recommendation to the final
 weighted decision engine, not the final decision.
 """
@@ -10,6 +10,7 @@ weighted decision engine, not the final decision.
 import json
 import os
 import re
+from collections import deque
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
@@ -18,6 +19,8 @@ from pydantic import BaseModel, Field
 from agents.council.risk_agent import HeadAgentVote
 from agents.sub_agents.risk.credit_analyst import SubAgentReport
 from env.action import LoanAction
+
+DISSENT_LOG_PATH = "logs/dissent_log.jsonl"
 
 
 class DissentLog(BaseModel):
@@ -42,6 +45,7 @@ class VoteResult(BaseModel):
     vote_breakdown: Dict[str, str]
     agent_reasoning: Dict[str, str] = Field(default_factory=dict)
     agent_confidence: Dict[str, float] = Field(default_factory=dict)
+    agent_source: Dict[str, str] = Field(default_factory=dict)  # "llm" or "rules"
     was_unanimous: bool
     dissent_log: Optional[DissentLog] = None
     confidence_average: float
@@ -54,7 +58,8 @@ class VotingEngine:
     Detects and logs dissent. Never overwrites existing logs.
     """
 
-    DISSENT_LOG_PATH = "logs/dissent_log.json"
+    def __init__(self, log_path: Optional[str] = DISSENT_LOG_PATH):
+        self.log_path = log_path  # None disables logging, e.g. during training
 
     def _sanitize_reasoning(self, text: str, max_length: int = 250) -> str:
         """
@@ -163,6 +168,7 @@ class VotingEngine:
             vote_breakdown=vote_breakdown,
             agent_reasoning=agent_reasoning,
             agent_confidence=agent_confidence,
+            agent_source={v.agent_name: v.source for v in votes},
             was_unanimous=was_unanimous,
             dissent_log=dissent_log_entry,
             confidence_average=confidence_average,
@@ -170,24 +176,18 @@ class VotingEngine:
         )
 
     def _append_dissent(self, entry: DissentLog) -> None:
-        """
-        Append dissent entry to logs/dissent_log.json.
-        Never overwrites — always appends.
-        Creates file with [] if it doesn't exist.
-        """
-        os.makedirs(os.path.dirname(self.DISSENT_LOG_PATH), exist_ok=True)
+        """Append one JSON line. Never rewrites earlier entries."""
+        if self.log_path is None:
+            return
+        os.makedirs(os.path.dirname(self.log_path) or ".", exist_ok=True)
+        with open(self.log_path, "a") as f:
+            f.write(entry.model_dump_json() + "\n")
 
-        if not os.path.exists(self.DISSENT_LOG_PATH):
-            with open(self.DISSENT_LOG_PATH, "w") as f:
-                json.dump([], f)
 
-        with open(self.DISSENT_LOG_PATH, "r") as f:
-            try:
-                logs = json.load(f)
-            except json.JSONDecodeError:
-                logs = []
-
-        logs.append(entry.model_dump())
-
-        with open(self.DISSENT_LOG_PATH, "w") as f:
-            json.dump(logs, f, indent=2)
+def read_dissent_log(path: str = DISSENT_LOG_PATH, limit: int = 10) -> List[dict]:
+    """Return the most recent dissent entries, oldest first."""
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        lines = deque(f, maxlen=limit)
+    return [json.loads(line) for line in lines if line.strip()]

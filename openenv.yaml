@@ -1,21 +1,7 @@
-name: LoanApprovalOpenEnv
-version: "1.0"
-description: >
-  Three-level multi-agent loan approval system.
-  Sub-agents feed head agents who vote.
-  A weighted decision engine makes the final decision.
-  Trained via reinforcement learning with dissent feedback.
-
-tasks: [easy, medium, hard]
-modes: [normal, mortgage_mode]
-action_space: [APPROVE, REJECT, REQUEST_MORE_INFO]
-
-brain:
-  type: weighted_moe
-  state_dim: 28
-  action_dim: 3
-  training: GRPO_compatible
-
-reward_range:
-  min: -1
-  max: 1
+spec_version: 1
+name: sententia
+version: 2.0.0
+type: space
+runtime: fastapi
+app: server.app:app
+port: 8000

@@ -15,8 +15,45 @@ from env.observation import LoanObservation
 from env.reward import RewardOutput
 
 
-def _get_fraud_score(obs: LoanObservation) -> int:
-    """Calculate raw fraud score from behavioral signals."""
+def risk_score(obs: LoanObservation) -> float:
+    """Composite creditworthiness; higher is safer, roughly 0 to 1."""
+    return (
+        0.4 * (obs.credit_score - 300) / 550
+        + 0.3 * (obs.income - 30000) / 170000
+        + 0.2 * obs.employment_years / 40
+        + 0.1 * min(obs.mortgage_value / max(obs.loan_amount, 1), 2) / 2
+    )
+
+
+def is_strong_fraud(obs: LoanObservation) -> bool:
+    """Signals that forbid approval whatever the financials look like."""
+    return (
+        obs.bank_kyc_status == "FAILED"
+        or fraud_score(obs) >= 2
+        or obs.application_consistency < 0.3
+    )
+
+
+def breaches_policy(obs: LoanObservation) -> bool:
+    """Written lending policy: age 21 to 60, repaid by 70, at most 25 years."""
+    return (
+        not 21 <= obs.age <= 60
+        or obs.age + obs.loan_term > 70
+        or obs.loan_term > 25
+    )
+
+
+def is_mortgage_mode(obs: LoanObservation) -> bool:
+    """Collateral auto-approval, unless fraud signals or policy forbid the loan."""
+    return (
+        obs.mortgage_value >= 1.3 * obs.loan_amount
+        and not is_strong_fraud(obs)
+        and not breaches_policy(obs)
+    )
+
+
+def fraud_score(obs: LoanObservation) -> int:
+    """Raw fraud score (0-3) from behavioral signals."""
     score = 0
     if obs.spending_volatility > 0.7 and obs.loan_amount > 3 * obs.income:
         score += 1
@@ -29,7 +66,7 @@ def _get_fraud_score(obs: LoanObservation) -> int:
 
 class EasyGrader:
     """
-    Easy difficulty:        Mortgage mode test: 
+    Easy difficulty: mortgage mode test.
     APPROVE if mortgage >= 1.3 × loan_amount, else REJECT.
     """
 
@@ -43,7 +80,7 @@ class EasyGrader:
         return RewardOutput(
             score=score,
             reason=(
-                f"Easy check passed: collateral={obs.mortgage_value:.0f} "
+                f"collateral={obs.mortgage_value:.0f} "
                 f"vs 1.3x loan={1.3 * obs.loan_amount:.0f}"
             ),
             risk_breakdown={"rule": "collateral_check"},
@@ -58,12 +95,7 @@ class MediumGrader:
     """
 
     def grade(self, obs: LoanObservation, action: LoanAction) -> RewardOutput:
-        rs = (
-            0.4 * (obs.credit_score - 300) / 550
-            + 0.3 * (obs.income - 30000) / 170000
-            + 0.2 * obs.employment_years / 40
-            + 0.1 * min(obs.mortgage_value / max(obs.loan_amount, 1), 2) / 2
-        )
+        rs = risk_score(obs)
         expected = LoanAction.APPROVE if rs > 0.55 else LoanAction.REJECT
 
         if action == expected:
@@ -93,11 +125,7 @@ class HardGrader:
         financial_risk: str,
         behavioral_risk: str,
     ) -> RewardOutput:
-        strong_fraud = (
-            _get_fraud_score(obs) >= 2 or obs.application_consistency < 0.3
-        )
-
-        if strong_fraud and action == LoanAction.APPROVE:
+        if is_strong_fraud(obs) and action == LoanAction.APPROVE:
             return RewardOutput(
                 score=-1.0,
                 reason="Strong fraud signal + APPROVE",

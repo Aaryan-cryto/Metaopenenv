@@ -2,29 +2,32 @@
 State builder for the weighted decision engine.
 
 Converts the raw observation, council vote result, and
-portfolio health into a normalized 28-dimensional float32
+portfolio health into a normalized 31-dimensional float32
 state vector for the final decision layer.
 
 Dimensions:
   [0-13]  14 financial features (normalized)
-  [14-16]  3 behavioral features
-  [17-19]  3 council vote encodings
-  [20]     1 confidence average
-  [21]     1 unanimity flag
-  [22]     1 fraud score signal
-  [23-26]  4 portfolio health features
-  [27]     1 dissent signal
+  [14-17]  4 behavioral features, KYC status included
+  [18-20]  3 council vote encodings
+  [21]     1 confidence average
+  [22]     1 unanimity flag
+  [23]     1 fraud score signal
+  [24-29]  6 portfolio features
+  [30]     1 dissent signal
 
-Total: 28
+Every feature is clipped to [0, 1], so out-of-range applicants cannot push the
+weight network far outside the inputs it was trained on.
 """
 
 from collections import deque
-from typing import Optional
 
 import numpy as np
 
 from agents.voting import VoteResult
 from env.observation import LoanObservation
+
+
+STATE_DIM = 31
 
 
 class PortfolioState:
@@ -40,6 +43,8 @@ class PortfolioState:
         self.total_reviewed: int = 0
         self.total_defaults: int = 0
         self.current_capital: float = 1_000_000.0
+        self.progress: float = 0.0           # share of the queue already decided
+        self.info_requested: bool = False    # documents already verified once
         self.reward_window: deque = deque(maxlen=10)
 
     @property
@@ -48,6 +53,10 @@ class PortfolioState:
         if not self.reward_window:
             return 0.0
         return float(np.mean(list(self.reward_window)))
+
+    @property
+    def total_decisions(self) -> int:
+        return self.total_approved + self.total_rejected + self.total_reviewed
 
     def update(self, action: str, reward: float) -> None:
         """Update portfolio stats after a decision."""
@@ -58,8 +67,6 @@ class PortfolioState:
         else:
             self.total_reviewed += 1
         self.reward_window.append(reward)
-        if reward == -1.0:
-            self.total_defaults += 1
 
 
 def build_state_vector(
@@ -68,10 +75,8 @@ def build_state_vector(
     portfolio: PortfolioState,
 ) -> np.ndarray:
     """
-    Build a 28-dimensional normalized state vector
+    Build the normalized STATE_DIM state vector
     for the final decision engine.
-
-    All values are normalized to approximately [0, 1].
     """
     ACTION_ENC = {
         "APPROVE": 1.0,
@@ -97,11 +102,12 @@ def build_state_vector(
         obs.customer_score,
     ]
 
-    # ── Behavioral features (3 values) ───────────────────
+    # ── Behavioral features (4 values) ───────────────────
     behavioral = [
         obs.spending_volatility,
         obs.loan_purpose_clarity,
         obs.application_consistency,
+        {"VERIFIED": 1.0, "PENDING": 0.5, "FAILED": 0.0}[obs.bank_kyc_status],
     ]
 
     # ── Council vote encodings (3 values) ────────────────
@@ -145,7 +151,7 @@ def build_state_vector(
                         pass
     fraud_signal = [fraud_score_val]
 
-    # ── Portfolio health features (4 values) ─────────────
+    # ── Portfolio features (6 values) ─────────────
     portfolio_features = [
         min(portfolio.total_approved / 100, 1.0),
         min(
@@ -155,6 +161,8 @@ def build_state_vector(
         min(portfolio.current_capital / 1_000_000, 1.0),
         float(np.clip(portfolio.avg_reward_last_10, -1, 1)) * 0.5
         + 0.5,
+        portfolio.progress,
+        float(portfolio.info_requested),
     ]
 
     # ── Dissent signal (1 value) ─────────────────────────
@@ -162,7 +170,7 @@ def build_state_vector(
         1.0 if council_result.dissent_log else 0.0
     ]
 
-    # TOTAL: 14 + 3 + 3 + 1 + 1 + 1 + 4 + 1 = 28
+    # TOTAL: 14 + 4 + 3 + 1 + 1 + 1 + 6 + 1 = STATE_DIM
     state = (
         financial
         + behavioral
@@ -174,4 +182,4 @@ def build_state_vector(
         + dissent_signal
     )
 
-    return np.array(state, dtype=np.float32)
+    return np.clip(np.array(state, dtype=np.float32), 0.0, 1.0)

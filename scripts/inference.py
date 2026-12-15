@@ -1,109 +1,59 @@
 """
-Inference script for the Loan Approval OpenEnv system.
+Run the trained engine on every task level and print a normalized score.
 
-Runs the active decision flow across all three task levels
-(easy, medium, hard) with 5 episodes each.
+  python scripts/inference.py --episodes 50
 
-Hard mode uses the weighted decision engine.
-Calculates a normalized final score.
+easy, medium and hard are rubric-graded. portfolio is scored by profit, so it is
+reported separately; scripts/evaluate.py is the full portfolio benchmark.
 """
 
-import os
+import argparse
 import sys
+from pathlib import Path
 
-from dotenv import load_dotenv
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-load_dotenv()
-
-# Ensure project root is on path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-from brain.dynamic_weight_net import DynamicWeightDecisionEngine
-from env.action import LoanAction
-from env.loan_env import LoanApprovalEnv
+from brain.dynamic_weight_net import DynamicWeightDecisionEngine  # noqa: E402
+from brain.evaluation import TEST_SEEDS, engine_policy, run_episodes, summarize  # noqa: E402
+from env.action import LoanAction  # noqa: E402
+from env.grader import is_mortgage_mode, risk_score  # noqa: E402
+from env.loan_env import LoanApprovalEnv  # noqa: E402
 
 
-def run_inference() -> None:
-    """
-    Run inference across all task levels.
-    Easy: collateral-based heuristic.
-    Medium: risk-score-based heuristic.
-    Hard: weighted decision engine.
-    """
-    decision_engine = DynamicWeightDecisionEngine(feature_dim=28)
+def choose(env: LoanApprovalEnv, engine: DynamicWeightDecisionEngine) -> LoanAction:
+    obs = env.current_obs
+    if is_mortgage_mode(obs):
+        return LoanAction.APPROVE
+    if env.task_level == "easy":
+        covered = obs.mortgage_value >= 1.3 * obs.loan_amount
+        return LoanAction.APPROVE if covered else LoanAction.REJECT
+    if env.task_level == "medium":
+        return LoanAction.APPROVE if risk_score(obs) > 0.55 else LoanAction.REJECT
+    return engine.decide(obs, env.get_council_recommendation(), env.portfolio).action
 
-    all_rewards = []
 
-    for task in ["easy", "medium", "hard"]:
-        env = LoanApprovalEnv(task_level=task, seed=42)
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--episodes", type=int, default=5)
+    ap.add_argument("--use-llm", action="store_true", help="call the configured LLM heads")
+    args = ap.parse_args()
+
+    engine = DynamicWeightDecisionEngine.from_env()
+    rewards = []
+    for task in ("easy", "medium", "hard"):
+        env = LoanApprovalEnv(task, seed=42, use_llm=args.use_llm, log_dissent=False)
         task_rewards = []
-
-        print(f"\n{'=' * 60}")
-        print(f"Task: {task.upper()}")
-        print(f"{'=' * 60}")
-
-        for ep in range(5):
-            obs = env.reset()
-
-            if task == "hard":
-                council = env.get_council_recommendation()
-                result = decision_engine.decide(
-                    obs=obs,
-                    council=council,
-                    portfolio=env.portfolio,
-                    manual_multipliers={
-                        "RiskAgent": 33.0,
-                        "FraudAgent": 33.0,
-                        "PolicyAgent": 34.0,
-                    },
-                )
-                action = result.action
-            elif task == "medium":
-                rs = (
-                    0.4 * (obs.credit_score - 300) / 550
-                    + 0.3 * (obs.income - 30000) / 170000
-                    + 0.2 * obs.employment_years / 40
-                    + 0.1
-                    * min(
-                        obs.mortgage_value / max(obs.loan_amount, 1),
-                        2,
-                    )
-                    / 2
-                )
-                action = (
-                    LoanAction.APPROVE if rs > 0.55 else LoanAction.REJECT
-                )
-            else:
-                action = (
-                    LoanAction.APPROVE
-                    if obs.mortgage_value >= 1.3 * obs.loan_amount
-                    else LoanAction.REJECT
-                )
-
-            if task == "hard":
-                _, reward, _, _ = env.step(action, council_result=council)
-            else:
-                _, reward, _, _ = env.step(action)
+        for _ in range(args.episodes):
+            env.reset()
+            _, reward, _, _ = env.step(choose(env, engine))
             task_rewards.append(reward)
+        rewards += task_rewards
+        print(f"{task:10s} mean reward {sum(task_rewards) / len(task_rewards):.4f}")
 
-            print(
-                f"  Episode {ep + 1}: "
-                f"action={action.value} "
-                f"reward={reward:.4f}"
-            )
-
-        avg = sum(task_rewards) / len(task_rewards)
-        all_rewards.extend(task_rewards)
-        print(f"  Average: {avg:.4f}")
-
-    total = sum(all_rewards)
-    score = max(0.01, min(0.99, 0.01 + (total / 15.0) * 0.98))
-
-    print(f"\n{'=' * 60}")
-    print(f"TOTAL REWARD: {total:.4f}")
-    print(f"FINAL SCORE: {score:.6f}")
-    print(f"{'=' * 60}")
+    summary = summarize(run_episodes(engine_policy(engine), TEST_SEEDS[: max(args.episodes, 2)]))
+    print(f"{'portfolio':10s} mean profit {summary['mean_profit']:,.0f}")
+    print(f"FINAL SCORE: {min(max(sum(rewards) / len(rewards), 0.01), 0.99):.6f}")
 
 
 if __name__ == "__main__":
-    run_inference()
+    main()

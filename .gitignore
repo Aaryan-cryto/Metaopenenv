@@ -1,4 +1,8 @@
 # Python
+*.egg-info/
+build/
+.pytest_cache/
+.ruff_cache/
 __pycache__/
 *.py[cod]
 *.pyo
@@ -10,7 +14,8 @@ venv/
 .env
 
 # Runtime/log artifacts
-logs/*.json
+logs/*
+!logs/.gitkeep
 brain/*.pt
 
 # IDE/OS
@@ -23,7 +28,8 @@ Thumbs.db
 scripts/merge_and_push.py
 scripts/push_existing_model.py
 
-# Model Training Artifacts
+# Model Training Artifacts (checkpoints/weight_net.json is committed)
+checkpoints/*-grpo/
 qwen_model/
 mistral-risk-lora-checkpoints/
 mistral-risk-lora/

@@ -1,0 +1,116 @@
+"""Decide one real application: the code path behind both /decide and the UI."""
+
+import os
+from typing import Dict, List, Optional
+from uuid import uuid4
+
+from pydantic import BaseModel
+
+from agents.sub_agents.risk.credit_analyst import SubAgentReport
+from agents.voting import DissentLog
+from brain.dynamic_weight_net import DynamicWeightDecisionEngine
+from brain.state_builder import PortfolioState, build_state_vector
+from brain.trace_buffer import TraceLog, TraceRecord
+from env.action import LoanAction
+from env.grader import is_mortgage_mode
+from env.loan_env import LoanApprovalEnv
+from env.observation import LoanObservation
+
+engine = DynamicWeightDecisionEngine.from_env()
+trace_log = TraceLog(
+    path=os.getenv("RL_TRACE_PATH", "logs/rl_trace.jsonl"),
+    enabled=os.getenv("RL_TRACE_ENABLED", "true").lower() == "true",
+)
+
+
+class HeadVote(BaseModel):
+    vote: LoanAction
+    confidence: float
+    weight: float
+    source: str
+    reasoning: str
+
+
+class Decision(BaseModel):
+    decision_id: str
+    action: LoanAction
+    # mortgage_mode, kyc_veto, policy_veto, operator, learned_weights or confidence_weights
+    decided_by: str
+    council_recommendation: Optional[LoanAction] = None
+    uncertainty: float = 0.0
+    heads: Dict[str, HeadVote] = {}
+    sub_reports: List[SubAgentReport] = []
+    dissent: Optional[DissentLog] = None
+    reward: float
+    reason: str
+
+
+def decide_application(
+    obs: LoanObservation,
+    portfolio: Optional[PortfolioState] = None,
+    multipliers: Optional[Dict[str, float]] = None,
+    override: Optional[LoanAction] = None,
+) -> Decision:
+    """
+    Run the three-level pipeline. An operator override beats everything except
+    failed KYC: a person may grant a policy exception, and the trace records it.
+    """
+    # A fresh env per call: requests must not share the applicant slot.
+    env = LoanApprovalEnv("hard")
+    if portfolio is not None:
+        env.portfolio = portfolio
+        env.episode = portfolio.total_decisions
+    env.set_observation(obs)
+    decision_id = str(uuid4())
+
+    if override is None and is_mortgage_mode(obs):
+        _, reward, _, info = env.step(LoanAction.APPROVE)
+        return Decision(
+            decision_id=decision_id, action=LoanAction.APPROVE,
+            decided_by="mortgage_mode", reward=reward, reason=info["reason"],
+        )
+
+    council = env.get_council_recommendation()
+    result = engine.decide(obs, council, env.portfolio, multipliers)
+    state = build_state_vector(obs, council, env.portfolio)
+
+    action, decided_by = result.action, f"{result.weight_source}_weights"
+    if result.veto:
+        decided_by = result.veto
+    if override is not None and result.veto != "kyc_veto":
+        action, decided_by = override, "operator"
+
+    _, reward, _, info = env.step(action)
+    trace_log.append(TraceRecord(
+        decision_id=decision_id,
+        state=[round(float(x), 5) for x in state],
+        final_action=action.value,
+        decided_by=decided_by,
+        reward=reward,
+        head_votes=council.vote_breakdown,
+        head_confidences=council.agent_confidence,
+        head_sources=council.agent_source,
+        weights=result.normalized_weights,
+        action_scores=result.weighted_action_scores,
+    ))
+    return Decision(
+        decision_id=decision_id,
+        action=action,
+        decided_by=decided_by,
+        council_recommendation=council.council_recommendation,
+        uncertainty=result.uncertainty_score,
+        heads={
+            name: HeadVote(
+                vote=vote,
+                confidence=council.agent_confidence[name],
+                weight=result.normalized_weights[name],
+                source=council.agent_source[name],
+                reasoning=council.agent_reasoning[name],
+            )
+            for name, vote in council.vote_breakdown.items()
+        },
+        sub_reports=council.all_sub_reports,
+        dissent=council.dissent_log,
+        reward=reward,
+        reason=info["reason"],
+    )

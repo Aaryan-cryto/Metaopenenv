@@ -1,0 +1,157 @@
+{
+  "test_seeds": [
+    10000,
+    10500
+  ],
+  "best_static_weights": [
+    0.5,
+    0.5,
+    0.0
+  ],
+  "policies": {
+    "approve_all": {
+      "episodes": 500,
+      "mean_profit": -112592.23623900699,
+      "ci95": 25287.953608521708,
+      "loss_making_episodes": 0.654,
+      "approvals_per_episode": 11.6,
+      "default_rate": 0.21827586206896551,
+      "fraud_share_of_book": 0.07844827586206897,
+      "info_requests_per_episode": 0.0,
+      "grpo_advantage": 227502.1871041559,
+      "grpo_advantage_ci95": 22657.62646246255
+    },
+    "reject_all": {
+      "episodes": 500,
+      "mean_profit": 0.0,
+      "ci95": 0.0,
+      "loss_making_episodes": 0.0,
+      "approvals_per_episode": 0.0,
+      "default_rate": 0.0,
+      "fraud_share_of_book": 0.0,
+      "info_requests_per_episode": 0.0,
+      "grpo_advantage": 114909.9508651489,
+      "grpo_advantage_ci95": 18672.88979409013
+    },
+    "reward_rubric": {
+      "episodes": 500,
+      "mean_profit": 34232.633322063746,
+      "ci95": 17546.212217873268,
+      "loss_making_episodes": 0.31,
+      "approvals_per_episode": 5.694,
+      "default_rate": 0.15419740077274324,
+      "fraud_share_of_book": 0.08324552160168598,
+      "info_requests_per_episode": 0.444,
+      "grpo_advantage": 80677.31754308516,
+      "grpo_advantage_ci95": 21324.002519737096
+    },
+    "council_majority": {
+      "episodes": 500,
+      "mean_profit": -66781.59051585026,
+      "ci95": 24633.194521599824,
+      "loss_making_episodes": 0.568,
+      "approvals_per_episode": 10.502,
+      "default_rate": 0.19177299561988193,
+      "fraud_share_of_book": 0.06341649209674348,
+      "info_requests_per_episode": 5.992,
+      "grpo_advantage": 181691.54138099914,
+      "grpo_advantage_ci95": 22003.532348885856
+    },
+    "confidence_weighted": {
+      "episodes": 500,
+      "mean_profit": -27821.383284142034,
+      "ci95": 23033.048701444197,
+      "loss_making_episodes": 0.518,
+      "approvals_per_episode": 10.432,
+      "default_rate": 0.17753067484662577,
+      "fraud_share_of_book": 0.05368098159509203,
+      "info_requests_per_episode": 5.37,
+      "grpo_advantage": 142731.33414929092,
+      "grpo_advantage_ci95": 19883.613745828727
+    },
+    "risk_desk_only": {
+      "episodes": 500,
+      "mean_profit": -44022.85766662808,
+      "ci95": 22168.87061077787,
+      "loss_making_episodes": 0.498,
+      "approvals_per_episode": 7.482,
+      "default_rate": 0.16252338946805667,
+      "fraud_share_of_book": 0.09569633787757284,
+      "info_requests_per_episode": 8.63,
+      "grpo_advantage": 158932.80853177697,
+      "grpo_advantage_ci95": 21198.096840867278
+    },
+    "fraud_desk_only": {
+      "episodes": 500,
+      "mean_profit": 32420.217942079365,
+      "ci95": 21507.035608140857,
+      "loss_making_episodes": 0.436,
+      "approvals_per_episode": 11.452,
+      "default_rate": 0.16713237862382116,
+      "fraud_share_of_book": 0.017638840377226687,
+      "info_requests_per_episode": 4.6,
+      "grpo_advantage": 82489.73292306953,
+      "grpo_advantage_ci95": 15343.726411363645
+    },
+    "policy_desk_only": {
+      "episodes": 500,
+      "mean_profit": -133254.79311574702,
+      "ci95": 25269.73279785752,
+      "loss_making_episodes": 0.642,
+      "approvals_per_episode": 9.022,
+      "default_rate": 0.2223453779649745,
+      "fraud_share_of_book": 0.08091332298825094,
+      "info_requests_per_episode": 8.776,
+      "grpo_advantage": 248164.74398089587,
+      "grpo_advantage_ci95": 23801.984915149587
+    },
+    "best_static_weights": {
+      "episodes": 500,
+      "mean_profit": 64132.20540239428,
+      "ci95": 16128.950523348065,
+      "loss_making_episodes": 0.25,
+      "approvals_per_episode": 6.956,
+      "default_rate": 0.10379528464634848,
+      "fraud_share_of_book": 0.02558941920644048,
+      "info_requests_per_episode": 11.724,
+      "grpo_advantage": 50777.745462754625,
+      "grpo_advantage_ci95": 12668.469334859632
+    },
+    "grpo": {
+      "episodes": 500,
+      "mean_profit": 114909.9508651489,
+      "ci95": 18672.88979409013,
+      "loss_making_episodes": 0.26,
+      "approvals_per_episode": 10.572,
+      "default_rate": 0.12447975785092698,
+      "fraud_share_of_book": 0.02080968596292092,
+      "info_requests_per_episode": 4.71,
+      "grpo_advantage": 0.0,
+      "grpo_advantage_ci95": 0.0
+    },
+    "grpo_run2": {
+      "episodes": 500,
+      "mean_profit": 119650.25464933642,
+      "ci95": 17941.54904967471,
+      "loss_making_episodes": 0.256,
+      "approvals_per_episode": 10.104,
+      "default_rate": 0.11777513855898654,
+      "fraud_share_of_book": 0.0223673792557403,
+      "info_requests_per_episode": 5.138,
+      "grpo_advantage": -4740.303784187525,
+      "grpo_advantage_ci95": 9128.19417413493
+    },
+    "grpo_run3": {
+      "episodes": 500,
+      "mean_profit": 118069.7512023713,
+      "ci95": 17480.92560343608,
+      "loss_making_episodes": 0.244,
+      "approvals_per_episode": 9.74,
+      "default_rate": 0.11724845995893224,
+      "fraud_share_of_book": 0.021765913757700206,
+      "info_requests_per_episode": 5.524,
+      "grpo_advantage": -3159.800337222418,
+      "grpo_advantage_ci95": 8832.656512625072
+    }
+  }
+}

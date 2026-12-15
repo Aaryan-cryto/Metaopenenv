@@ -1,7 +1,7 @@
 """
 Reward shaper for weighted-decision trace training.
 
-Four independent reward components combined:
+Three reward components combined:
   r1: Financial reward   (weight 0.4)
   r2: Fraud reward       (weight 0.4)
   r3: Policy reward      (weight 0.2)
@@ -10,12 +10,18 @@ Hard overrides checked first to prevent reward hacking.
 Multiple signals prevent the agent from gaming any single metric.
 """
 
-from typing import Optional
-
 import numpy as np
 
-from agents.voting import VoteResult
+from env.grader import (
+    breaches_policy,
+    fraud_score,
+    is_mortgage_mode,
+    is_strong_fraud,
+    risk_score,
+)
 from env.observation import LoanObservation
+
+HIGH_FINANCIAL_RISK = 0.3  # risk_score below this is never approvable
 
 
 def calculate_shaped_reward(
@@ -30,13 +36,13 @@ def calculate_shaped_reward(
     Then three weighted components are combined and clipped.
     """
     # HARD OVERRIDES (check first, return immediately)
-    if _is_strong_fraud(obs) and action == "APPROVE":
+    if (is_strong_fraud(obs) or breaches_policy(obs)) and action == "APPROVE":
         return 0.0
-    if _is_high_financial_risk(obs) and action == "APPROVE":
+    if risk_score(obs) < HIGH_FINANCIAL_RISK and action == "APPROVE":
         return 0.0
 
     # MORTGAGE_MODE shortcut
-    if obs.mortgage_value >= 1.3 * obs.loan_amount:
+    if is_mortgage_mode(obs):
         return 1.0 if action == "APPROVE" else 0.0
 
     # THREE REWARD COMPONENTS
@@ -50,19 +56,10 @@ def calculate_shaped_reward(
 
 def _financial_reward(obs: LoanObservation, action: str) -> float:
     """Reward based on financial risk assessment."""
-    if obs.mortgage_value >= 1.3 * obs.loan_amount:
+    if is_mortgage_mode(obs):
         return 1.0 if action == "APPROVE" else 0.0
 
-    risk_score = (
-        0.4 * (obs.credit_score - 300) / 550
-        + 0.3 * (obs.income - 30000) / 170000
-        + 0.2 * obs.employment_years / 40
-        + 0.1
-        * min(obs.mortgage_value / max(obs.loan_amount, 1), 2)
-        / 2
-    )
-
-    if risk_score > 0.55:
+    if risk_score(obs) > 0.55:
         return 1.0 if action == "APPROVE" else 0.0
     else:
         return 1.0 if action == "REJECT" else 0.0
@@ -70,8 +67,8 @@ def _financial_reward(obs: LoanObservation, action: str) -> float:
 
 def _fraud_reward(obs: LoanObservation, action: str) -> float:
     """Reward based on fraud signal strength."""
-    fs = _get_fraud_score(obs)
-    if fs >= 2:
+    fs = fraud_score(obs)
+    if is_strong_fraud(obs):
         return 1.0 if action == "REJECT" else 0.0
     elif fs == 1:
         return 0.5 if action == "REQUEST_MORE_INFO" else 0.0
@@ -82,17 +79,13 @@ def _fraud_reward(obs: LoanObservation, action: str) -> float:
 def _policy_reward(obs: LoanObservation, action: str) -> float:
     """Reward based on policy compliance."""
     violations = 0
-    if obs.age < 21 or obs.age > 60:
-        violations += 1
-    if obs.age + obs.loan_term > 70:
-        violations += 1
-    if obs.loan_term > 25:
+    if breaches_policy(obs):
         violations += 1
 
     threshold = 0.6 if obs.customer_score >= 0.8 else 0.5
     if (
         (obs.existing_debt + obs.loan_amount)
-        / (obs.income * obs.loan_term)
+        / max(obs.income * obs.loan_term, 1)
     ) >= threshold:
         violations += 1
 
@@ -102,45 +95,3 @@ def _policy_reward(obs: LoanObservation, action: str) -> float:
     if violations > 0:
         return 1.0 if action == "REJECT" else 0.0
     return 1.0 if action == "APPROVE" else 0.0
-
-
-
-
-
-def _get_fraud_score(obs: LoanObservation) -> int:
-    """Calculate raw fraud score (0-3) from behavioral signals."""
-    score = 0
-    if (
-        obs.spending_volatility > 0.7
-        and obs.loan_amount > 3 * obs.income
-    ):
-        score += 1
-    if (
-        obs.employment_years <= 1
-        and obs.loan_amount > 200000
-    ):
-        score += 1
-    if obs.income < 40000 and obs.loan_amount > 300000:
-        score += 1
-    return score
-
-
-def _is_strong_fraud(obs: LoanObservation) -> bool:
-    """Detect strong fraud signal (hard override trigger)."""
-    return (
-        _get_fraud_score(obs) >= 2
-        or obs.application_consistency < 0.3
-    )
-
-
-def _is_high_financial_risk(obs: LoanObservation) -> bool:
-    """Detect high financial risk (hard override trigger)."""
-    rs = (
-        0.4 * (obs.credit_score - 300) / 550
-        + 0.3 * (obs.income - 30000) / 170000
-        + 0.2 * obs.employment_years / 40
-        + 0.1
-        * min(obs.mortgage_value / max(obs.loan_amount, 1), 2)
-        / 2
-    )
-    return rs < 0.3

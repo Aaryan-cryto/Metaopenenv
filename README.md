@@ -4,204 +4,249 @@ emoji: ⚖️
 colorFrom: red
 colorTo: gray
 sdk: docker
-app_file: app.py
+app_port: 7860
 pinned: false
 ---
 
-<div align="center">
-  <img src="https://img.shields.io/badge/Status-Production_Ready-success?style=for-the-badge&logo=rocket" alt="Status"/>
-  <img src="https://img.shields.io/badge/Architecture-Multi--Agent_Hierarchical-6B4226?style=for-the-badge" alt="Architecture"/>
-  <img src="https://img.shields.io/badge/Models-Qwen_|_Mistral-092E20?style=for-the-badge" alt="Models"/>
-  <img src="https://img.shields.io/badge/Framework-Gradio_|_PyTorch-FF7D00?style=for-the-badge" alt="Framework"/>
-</div>
+# Sententia
 
-<br/>
+**An OpenEnv credit committee that learns whose judgement to trust.**
 
-<div align="center">
-  <h1>🏦 Sententia (MetaOpenEnv): A Full Credit Committee, Automated</h1>
-  <p><em>Production-grade, RL-ready multi-agent underwriting built on Meta's OpenEnv framework.</em></p>
-</div>
+Nine specialist checks feed three council heads (Risk, Fraud, Policy). The heads vote, and a small network trained with GRPO decides how much each vote counts for this applicant, in this portfolio. Every decision traces back to a head that argued for it or to a written rule.
 
----
+[Pitch](docs/PITCH.md) · [Hackathon write-up](sententia-blog.md)
 
-## 💡 The Problem: What Is Wrong with Automated Lending Today
+## Results
 
-Most production loan systems are single-model pipelines. Input goes in. A score comes out. `APPROVE` or `REJECT` fires. There is no internal deliberation, no domain separation, and no mechanism for the system to say *"I'm not confident — give me more."*
+Average simulated profit per episode (24 applicants, 1,000,000 starting capital) on 500 held-out seeds. Every policy faces the same applicants and the same hard vetoes.
 
-Credit risk is not one problem. It is three distinct problems: **financial capacity, behavioral integrity, and policy compliance**. Collapsing them into a single scoring function dilutes the signal. A fraud pattern gets averaged away by a good credit score; a policy violation is obscured by strong income.
+| Policy | Profit (95% CI) | Default rate | Fraud in book | Loans funded |
+|---|---:|---:|---:|---:|
+| **GRPO-trained weights** | **114,910 ± 18,673** | 12.4% | 2.1% | 10.6 |
+| Best fixed weights (grid search) | 64,132 ± 16,129 | 10.4% | 2.6% | 7.0 |
+| Hand-written reward rubric | 34,233 ± 17,546 | 15.4% | 8.3% | 5.7 |
+| Fraud desk alone | 32,420 ± 21,507 | 16.7% | 1.8% | 11.5 |
+| Confidence weighting (the hackathon engine) | -27,821 ± 23,033 | 17.8% | 5.4% | 10.4 |
+| Council majority vote | -66,782 ± 24,633 | 19.2% | 6.3% | 10.5 |
 
-Single-model pipelines don’t just miss edge cases. They have no way to *know* they’re missing them.
+On the same applicants, the trained engine earns 142,731 ± 19,884 more per episode than the hackathon engine and 50,778 ± 12,668 more than the best fixed weights. Three independent training runs land between 114,910 and 119,650; the repository ships the first one, not the best one.
 
-## 🚀 The Solution: Sententia
+![Profit by policy](results/evaluation.png)
+![Training curve](results/training_curve.png)
 
-Sententia does not *score* loan applications. It *deliberates* on them across three cascading levels of specialized intelligence, mirroring the structure of a real-world credit committee.
+**These are simulator numbers.** The applicant model in [`env/data_generator.py`](env/data_generator.py) is synthetic and not calibrated to a real loan book. See [Limits](#limits) before drawing conclusions about real lending.
+
+## Architecture
 
 ```mermaid
 flowchart TD
-    subgraph External["External Interaction"]
-        User["User / Evaluator"]
-        REST["FastAPI REST Clients"]
+    UI["Gradio risk desk"] --> GATE
+    REST["POST /decide"] --> GATE
+    AGENT["RL agents, OpenEnv client"] --> GATE
+    GATE["API key, UI login, rate limit, input validation"]
+
+    GATE --> DEC["server/decision.py<br/>one real application"]
+    GATE --> OE["server/environment.py<br/>one environment per /ws session"]
+
+    DEC --> L1
+    OE --> L1
+
+    subgraph L1["Level 1: nine rule-based checks"]
+        R["Risk desk<br/>credit, income, debt"]
+        F["Fraud desk<br/>patterns, consistency, KYC"]
+        P["Policy desk<br/>compliance, term, LTV"]
     end
 
-    subgraph Runtime["Production Runtime (Hugging Face Space)"]
-        direction TB
-        
-        subgraph Security["Security Layer"]
-            Auth["API Key / UI Basic Auth"]:::red
-            DissentSanitizer["Dissent Sanitizer"]:::gray
-            RateLimiter["Rate Limiter (slowapi)"]
-        end
-
-        subgraph L3["Level 3: Orchestration & Aggregation"]
-            Aggregator["Deterministic Aggregator<br/>(Confidence × Manual Multipliers)"]:::orange
-            AppPy["app.py (Gradio + FastAPI)"]
-            OpenEnv["loan_env.py (OpenEnv)"]
-            RewardShaper["RewardShaper<br/>0.4×Financial + 0.4×Fraud + 0.2×Policy<br/>⚠️ Hard Override → 0.0 if strong fraud/risk"]:::orange
-            RewardScore["Reward Score [0.0 – 1.0]"]:::yellow
-            UIDisplay["Gradio UI Score Display"]
-            TraceLog[("logs/rl_trace.jsonl<br/>obs · action · reward · votes · weights")]:::blue
-        end
-
-        subgraph L1["Level 1: Deterministic Sub-Agents"]
-            direction LR
-            R_L1["Risk Analysts (3)"]
-            F_L1["Fraud Detectors (3)"]
-            P_L1["Policy Officers (3)"]
-        end
+    subgraph L2["Level 2: council heads (LLM, or rules as fallback)"]
+        RA["RiskAgent"]
+        FA["FraudAgent"]
+        PA["PolicyAgent"]
     end
 
-    subgraph OfflineRL["Offline RL Lifecycle (GPU Rig)"]
-        direction TB
-        PrepDataset["prepare_grpo_dataset.py<br/>reward → per-head credit"]
-        TrainGRPO["train_grpo_offline.py<br/>(TRL + GRPO)"]
+    R --> RA
+    F --> FA
+    P --> PA
+
+    subgraph L3["Level 3: decision engine"]
+        VETO{"Failed KYC or<br/>policy breach?"}
+        NET["GRPO-trained weight network<br/>31 state features + 3 confidences"]
+        VOTE["Heaviest vote wins"]
     end
 
-    subgraph L2["Level 2: Council (Hugging Face Inference API)"]
-        direction LR
-        FAgent["FraudAgent<br/>(qwen-2.5-fraud)"]:::green
-        PAgent["PolicyAgent<br/>(mistral-risk-model)"]:::purple
-        RAgent["RiskAgent<br/>(qwen-risk-merged)"]:::pink
-    end
-
-    %% Connections
-    User --> Auth
-    REST --> Auth
-    Auth --> RateLimiter
-    RateLimiter --> AppPy
-    
-    AppPy --> OpenEnv
-    OpenEnv --> R_L1 & F_L1 & P_L1
-    
-    R_L1 -- "Sub-agent Reports" --> RAgent
-    F_L1 -- "Sub-agent Reports" --> FAgent
-    P_L1 -- "Sub-agent Reports" --> PAgent
-
-    RAgent & FAgent & PAgent -- "Votes + Reasoning" --> Aggregator
-    Aggregator -- "Final Action" --> AppPy
-    
-    OpenEnv -- "obs + final_action" --> RewardShaper
-    RewardShaper --> RewardScore
-    RewardScore --> UIDisplay
-    RewardScore -- "stored in TraceRecord" --> TraceLog
-    
-    TraceLog -- "sync" --> PrepDataset
-    PrepDataset -- "reward credited per head" --> TrainGRPO
-    TrainGRPO -- "updated adapters" --> RAgent & FAgent & PAgent
-
-    %% Class Definitions
-    classDef red fill:#fce4e4,stroke:#f8b4b4,stroke-width:2px,color:#333
-    classDef gray fill:#e5e7eb,stroke:#d1d5db,stroke-width:2px,color:#333
-    classDef orange fill:#fed7aa,stroke:#fdba74,stroke-width:2px,color:#333
-    classDef yellow fill:#fef08a,stroke:#fde047,stroke-width:2px,color:#333
-    classDef blue fill:#bfdbfe,stroke:#93c5fd,stroke-width:2px,color:#333
-    classDef green fill:#bbf7d0,stroke:#86efac,stroke-width:2px,color:#333
-    classDef purple fill:#e9d5ff,stroke:#d8b4fe,stroke-width:2px,color:#333
-    classDef pink fill:#fbcfe8,stroke:#f9a8d4,stroke-width:2px,color:#333
+    RA & FA & PA --> VETO
+    VETO -- yes --> REJ["REJECT"]
+    VETO -- no --> NET --> VOTE
+    VOTE --> OUT["APPROVE, REJECT or<br/>REQUEST_MORE_INFO"]
+    OUT --> LOG[("Decision trace and dissent log")]
+    REJ --> LOG
 ```
 
----
+## Decision workflow
 
-## ⚙️ Technical Deep Dive
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant D as Decision service
+    participant S as Nine checks
+    participant H as Three heads
+    participant E as Weight engine
+    participant T as Trace log
 
-### 1. Data Ingestion & Pydantic Validation
-The environment natively accepts data via CSV/JSON bulk uploads or manual UI entry. Raw data is validated using a Pydantic `LoanObservation` class. The system supports **unlimited input ranges** for financial fields (Loan Term, Monthly Expenses, etc.), allowing for advanced stress-testing beyond traditional banking boundaries.
-
-### 2. Level 1: Specialized Sub-Agents (Rule-Based + LLM Signal)
-Nine sub-agents evaluate the application within isolated domains. They use a hybrid of deterministic rules and lightweight LLM signals for fluid policy checks.
-*   **Risk Desk:**
-    *   `CreditAnalystAgent`: Assesses bureau scores and repayment history.
-    *   `IncomeVerifierAgent`: Validates income sufficiency and DTI.
-    *   `DebtAnalyzerAgent`: Examines current leverage and total debt limits.
-*   **Fraud Desk:**
-    *   `PatternCheckerAgent`: Evaluates spending volatility vs. loan size.
-    *   `ConsistencyCheckerAgent`: Scans for cross-field contradictions.
-    *   `IdentityVerifierAgent`: Evaluates Bank KYC status (VERIFIED/PENDING/FAILED).
-*   **Policy Desk:**
-    *   `ComplianceOfficerAgent`: Verifies applicant is within the 21–60 age bracket.
-    *   `TermValidatorAgent`: Ensures loan terms fit institutional bounds.
-    *   `LTVCheckerAgent`: Ensures Loan-to-Value (collateral vs. amount) is mathematically sound.
-
-### 3. Level 2: The Council (Domain-Separated LLM Ensemble)
-Three head agents synthesize the 9 sub-reports. Each is powered by a **fine-tuned, domain-specialized LLM** accessed via `huggingface_hub.InferenceClient`.
-*   **`RiskAgent` (`Keva1ya/qwen-risk-merged`):** Tabular reasoning over financial capacity.
-*   **`FraudAgent` (`Keva1ya/qwen-2.5-fraud`):** Behavioral integrity. Explicitly enforces a hard `REJECT` veto on failed KYC checks.
-*   **`PolicyAgent` (`Keva1ya/mistral-risk-model`):** Multi-rule compliance evaluation using Mistral's instruction templates.
-*   *Fail-Safe:* If the Hugging Face API is unavailable, agents gracefully default to rule-based fallback logic.
-
-### 4. Level 3: Dynamic Weight Decision Engine & Dissent Logging
-The council submits votes (`APPROVE`, `REJECT`, `REQUEST_MORE_INFO`) to the `VotingEngine`.
-*   **Dissent Logging:** If the council vote is 2-1, the engine detects dissent, identifies the minority voter, captures their specific two-sentence reasoning, and saves it permanently to `logs/dissent_log.json`.
-*   **Tie-Breaking:** The `PolicyAgent` functions as the ultimate tie-breaker for strict regulatory compliance.
-*   **Dynamic Multipliers:** Evaluators can manually scale the mathematical weight of Risk, Fraud, or Policy via the UI.
-
-### 5. Structurally Fraud-Proof Reward Shaper
-The environment simulates feedback via a robust `RewardShaper`:
-```python
-Reward = (0.4 * Financial_Score) + (0.4 * Fraud_Score) + (0.2 * Policy_Score)
+    C->>D: applicant (19 validated fields)
+    alt collateral covers 1.3x the loan, no fraud signal, no policy breach
+        D-->>C: APPROVE (mortgage_mode)
+    else full pipeline
+        D->>S: analyze
+        S-->>H: reports per desk
+        H->>H: LLM vote, or rules if there is no LLM or it fails
+        H-->>E: votes, confidences, source
+        E->>E: veto on failed KYC or policy breach
+        E->>E: learned weights (confidence weights if an LLM voted)
+        E-->>D: action, weights, uncertainty
+        Note over D: an operator may override anything except failed KYC
+        D->>T: append votes, weights, outcome
+        D-->>C: decision with reasons and any dissent
+    end
 ```
-**Hard Overrides:** If the applicant presents severe fraud patterns or a `FAILED` KYC status, the reward is automatically crushed to `0.0`. The RL framework cannot learn to approve fraudulent loans simply because the financial reward is high.
 
-### 6. The Big Brain Server (Offline GRPO RL)
-The system is built for **Group Relative Policy Optimization (GRPO)**.
-*   **State Trace Buffer:** Every observation, confidence score array, decision, and calculated reward is mathematically compressed into a `float32` state tensor (shape: `28,`) and saved to `logs/rl_trace.jsonl`.
-*   **Offline GPU Rig Training:** The `scripts/train_grpo_offline.py` loop reads the trace buffer and utilizes PyTorch and Hugging Face `TRL` (Transformer Reinforcement Learning) to run backpropagation against the `dynamic_weight_net`. 
-*   *Purpose:* The RL network does not learn how to underwrite; it learns **how much weight to assign to each Head Agent** based on historical reward trajectories.
+## How the learning works
 
-### 7. Task Difficulties (Environment Constraints)
-*   **`easy`**: Bypasses the LLM council entirely. Evaluates only collateral heuristics (Mortgage Mode Auto-Approval).
-*   **`medium`**: Synthesizes a deterministic risk composite score.
-*   **`hard`**: The default mode. Triggers the full 3-level pipeline, Hugging Face LLM endpoints, and Dissent Logging.
+### The task
 
----
+`portfolio` is a sequential decision problem ([`env/portfolio_env.py`](env/portfolio_env.py)):
 
-## 💻 Quick Start & Installation
+- **State:** 31 features covering the applicant, the council's votes, free capital and progress through the queue.
+- **Actions:** `APPROVE` locks the loan amount until eight more applicants have been decided. `REJECT` is free. `REQUEST_MORE_INFO` costs 2,500, resolves pending KYC and removes measurement noise, and the same applicant comes back.
+- **Reward:** realised profit or loss divided by 500,000. Whether an applicant is a fraudster or will default is hidden.
+- **End:** 24 applicants, or ruin when equity drops below 40% of the start.
 
-Run the local Risk Desk (Gradio UI + FastAPI backend) to visually process single applicants or batch-process CSV datasets.
+`easy`, `medium` and `hard` are single decisions graded by a rubric.
 
-### Prerequisites
+### The policy
+
+The network outputs three weights that sum to one. The chance of an action is the total weight of the heads that voted for it:
+
+```
+pi(a | s) = sum over heads i of  w_i(s) * [vote_i = a]
+```
+
+So the network cannot invent an action that no head proposed, and its weights explain each decision.
+
+### The training loop
+
+```mermaid
+flowchart LR
+    SEED["16 seeds"] --> ROLL["8 sibling rollouts per seed<br/>same applicants, sampled actions"]
+    ROLL --> RET["Discounted profit<br/>from each applicant on"]
+    RET --> ADV["Advantage = return minus<br/>the siblings' average"]
+    ADV --> UPD["Clipped policy update<br/>+ KL to equal weights"]
+    UPD --> ROLL
+    UPD --> VAL["Every 10 iterations:<br/>validation seeds"]
+    VAL --> CKPT["Best checkpoint<br/>weight_net.json"]
+    CKPT --> TEST["Test seeds, once:<br/>scripts/evaluate.py"]
+```
+
+GRPO (Group Relative Policy Optimization) uses sibling rollouts as the baseline, so there is no critic to train. Advantages are scaled per batch, not per group, because siblings that agree would otherwise have their outcome noise scaled up to full size. Training takes about a minute and a half on a laptop CPU.
+
+### What it learned
+
+On validation episodes where the heads disagree, the Fraud desk carries 88% of the weight on average, the Risk desk 12% and the Policy desk almost none. Followed alone, the Policy desk's vote is the worst policy in the benchmark (-133,255). That is why written policy (age 21 to 60, repaid by 70, at most 25 years) is a hard veto here and not a vote the network could learn to ignore.
+
+### Training the LLM heads
+
+[`scripts/train_grpo_llm.py`](scripts/train_grpo_llm.py) runs TRL's `GRPOTrainer` on one head at a time and scores each completion live in the simulator. The loop is tested end to end with a tiny random model. **No GRPO-trained LLM head has been produced yet**; that needs a GPU run.
+
+## Quick start
+
+Needs [uv](https://docs.astral.sh/uv/) and Python 3.10+.
+
 ```bash
 git clone https://github.com/keva1ya/Metaopenenv.git
 cd Metaopenenv
-pip install -r requirements.txt
+uv sync
+uv run python app.py          # UI and API on http://localhost:7860
 ```
 
-### Configuration
-Add your Hugging Face API Token to a `.env` file to enable the Level-2 LLM Head Agents:
-```env
-HF_TOKEN=hf_your_secure_token_here
-```
+It runs without any token; the council then votes by its rules. Copy `.env.example` to `.env` to add LLM heads, an API key or a UI login.
 
-### Launch
-Start the complete Gradio interactive dashboard:
 ```bash
-python3 app.py
+docker build -t sententia .
+docker run -p 7860:7860 -e APP_API_KEY=choose-a-key sententia
 ```
 
-### Offline Automated Benchmarking
-Run the headless offline test benchmark to see the environment interact programmatically:
+### Decide one application
+
 ```bash
-python3 scripts/test_offline.py
+curl -s localhost:7860/decide -H 'content-type: application/json' -H "X-API-Key: $APP_API_KEY" -d '{
+  "applicant": {
+    "income": 90000, "credit_score": 718, "employment_years": 8, "loan_amount": 480000,
+    "loan_type": "Personal", "mortgage_value": 0, "loan_term": 15, "existing_debt": 10000,
+    "age": 35, "monthly_expenses": 3000, "num_dependents": 1, "previous_defaults": 0,
+    "gst_registered": false, "itr_filed_years": 5, "customer_score": 0.8,
+    "spending_volatility": 0.81, "loan_purpose_clarity": 0.5,
+    "application_consistency": 0.27, "bank_kyc_status": "PENDING"
+  }
+}'
 ```
 
----
-*Built for the Meta PyTorch OpenEnv Hackathon × Scaler School of Technology. India's first OpenEnv AI Hackathon.*
+Risk and Policy vote to approve this one. Fraud dissents, the trained engine sides with Fraud, and the answer is `REJECT`.
+
+### Use it as an OpenEnv environment
+
+```python
+from client import SententiaEnv
+from models import SententiaAction
+
+with SententiaEnv(base_url="http://localhost:7860", api_key=None).sync() as env:
+    result = env.reset(seed=7)                # task="portfolio" by default
+    while not result.done:
+        votes = list(result.observation.council_votes.values())
+        result = env.step(SententiaAction(decision=max(set(votes), key=votes.count)))
+    print(env.state().total_reward)
+```
+
+Use the client or `/ws` for episodes. OpenEnv's plain HTTP `/reset` and `/step` do not share state between requests.
+
+### Reproduce the results
+
+```bash
+uv run python scripts/train_grpo.py
+uv run --extra plots python scripts/evaluate.py
+uv run pytest
+```
+
+The extra runs in the results use `--seed 1` and `--seed 2` with their own `--out` and `--curve`; pass all checkpoints to `evaluate.py --checkpoint`. Last digits can differ across CPUs and PyTorch versions.
+
+## Project layout
+
+```
+agents/      Level 1 checks, Level 2 heads, voting and dissent
+brain/       state vector, weight network, GRPO trainer, evaluation, rubric reward
+env/         applicant simulator, rubric tasks, portfolio task
+server/      OpenEnv server, /decide, API key check
+app.py       Gradio UI mounted on the same server
+scripts/     train_grpo, evaluate, inference, train_grpo_llm
+checkpoints/ trained weight network (JSON)
+```
+
+## Operations
+
+| Concern | Behaviour |
+|---|---|
+| Access | `APP_API_KEY` protects every route that does work, `/ws` included. `APP_UI_USERNAME` and `APP_UI_PASSWORD` protect the UI. Both are off until you set them. |
+| Isolation | Each UI session and each `/ws` session has its own state. |
+| LLM failure | A timeout, an error or a reply without a decision puts that head on its rules for that vote. Each vote records `llm` or `rules`. |
+| Learned weights and LLMs | The network was trained on rule-based votes, so any LLM vote switches that decision to confidence weighting. `DYNAMIC_WEIGHT_USE_NEURAL=true` overrides this. |
+| Audit | `logs/rl_trace.jsonl` holds one line per council decision, without raw applicant fields. Mortgage-mode approvals skip the council and are not traced. Mount a volume to keep it. |
+| Health | `GET /health`, also used by the container health check. |
+| CI | Lint, tests, `openenv validate`, a short training run, and a container build with a health check. |
+
+## Limits
+
+- **Simulated outcomes.** Default, fraud and recovery rates are assumptions. Before real use, refit the simulator or retrain on a lender's own outcomes, then validate on loans the model never saw.
+- **Trained for profit, not the rubric.** On the rubric-graded `hard` task the trained engine scores 0.45, about the same as confidence weighting (0.47); the best possible is 0.59.
+- **Fairness is untested.** Age is an input and a policy rule. A lender needs a fair-lending review and adverse-action reasons before this touches a real applicant.
+- **Single process.** Rate limits and logs are local to one container.
+
+Built at the Meta PyTorch OpenEnv Hackathon × Scaler School of Technology.

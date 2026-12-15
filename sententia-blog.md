@@ -1,3 +1,5 @@
+> *Written at the hackathon in April 2026. The engine, reward and rules have changed since; the [README](README.md) describes the current system.*
+
 # Sententia
 ### *Verdict. From Latin. The considered judgment of a council.*
 

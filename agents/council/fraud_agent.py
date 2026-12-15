@@ -1,7 +1,7 @@
 """
 Fraud Agent - Head Agent (Level 2).
 
-Chief Fraud Officer. Uses HuggingFace Inference API with keva1ya/qwen-2.5-fraud.
+Chief Fraud Officer. Default model: Keva1ya/qwen-2.5-fraud.
 Consumes: PatternChecker + ConsistencyChecker + KYCVerifier reports.
 Prompt receives behavioral fields plus limited context features.
 
@@ -12,15 +12,16 @@ Explicit safeguards:
 - Bank KYC pending alone => REQUEST_MORE_INFO / human verification
 """
 
-import re
-import os
+import logging
 from typing import List, Optional
-from huggingface_hub import InferenceClient
 
+from agents.council.llm import RESPONSE_FORMAT, HeadLLM, format_reports
 from agents.council.risk_agent import HeadAgentVote
 from agents.sub_agents.risk.credit_analyst import SubAgentReport
 from env.action import LoanAction
 from env.observation import LoanObservation
+
+logger = logging.getLogger(__name__)
 
 
 class FraudAgent:
@@ -30,8 +31,30 @@ class FraudAgent:
     explicit post-check guards for identity-fraud veto behavior.
     """
 
-    def __init__(self, client=None, model_name=None):
-        pass
+    def __init__(self, llm: Optional[HeadLLM] = None):
+        self.llm = llm
+
+    def build_prompt(
+        self, obs: LoanObservation, sub_reports: List[SubAgentReport]
+    ) -> str:
+        """Prompt used both at inference and by the GRPO trainer."""
+        return (
+            f"Evaluate only behavioral and fraud signals. Never evaluate financial capacity as credit risk.\n"
+            f"KYCVerifier reports the bank-owned KYC status.\n\n"
+            f"Sub-Agent Reports:\n{format_reports(sub_reports)}\n\n"
+            f"Applicant Behavioral Data:\n"
+            f"Spending Volatility: {obs.spending_volatility:.2f}\n"
+            f"Loan Purpose Clarity: {obs.loan_purpose_clarity:.2f}\n"
+            f"Application Consistency: {obs.application_consistency:.2f}\n"
+            f"Previous Defaults: {obs.previous_defaults}\n"
+            f"Income (context only): {obs.income:.0f}\n"
+            f"Employment (context only): {obs.employment_years}yr\n\n"
+            f"Identity Guidance:\n"
+            f"Bank KYC status: {self._extract_identity_status(sub_reports)}\n"
+            f"Pattern fraud score: {self._extract_pattern_fraud_score(sub_reports)}\n"
+            f"Consistency flag count: {self._consistency_flag_count(sub_reports)}\n\n"
+            f"{RESPONSE_FORMAT}"
+        )
 
     def evaluate(
         self,
@@ -48,47 +71,20 @@ class FraudAgent:
         consistency = obs.application_consistency
         consistency_flags = self._consistency_flag_count(sub_reports)
 
+        if self.llm is None:
+            return self._fallback(
+                obs=obs,
+                sub_reports=sub_reports,
+                identity_status=identity_status,
+                fraud_score=fraud_score,
+                consistency_flags=consistency_flags,
+            )
+
         try:
-            token = os.getenv("HF_TOKEN", "")
-            client = InferenceClient(
-                model="Keva1ya/qwen-2.5-fraud",
-                token=token
+            decision, confidence, reasoning = self.llm.ask(
+                self.build_prompt(obs, sub_reports)
             )
 
-            report_lines = []
-            for report in sub_reports:
-                report_lines.append(
-                    f"{report.agent_name.upper()}: rec={report.recommendation} "
-                    f"conf={report.confidence:.2f} flags={report.key_flags}"
-                )
-
-            prompt_content = (
-                f"Evaluate only behavioral and fraud signals. Never evaluate financial capacity as credit risk.\n"
-                f"KYCVerifier reports the bank-owned KYC status.\n\n"
-                f"Sub-Agent Reports:\n{chr(10).join(report_lines)}\n\n"
-                f"Applicant Behavioral Data:\n"
-                f"Spending Volatility: {obs.spending_volatility:.2f}\n"
-                f"Loan Purpose Clarity: {obs.loan_purpose_clarity:.2f}\n"
-                f"Application Consistency: {obs.application_consistency:.2f}\n"
-                f"Previous Defaults: {obs.previous_defaults}\n"
-                f"Income (context only): {obs.income:.0f}\n"
-                f"Employment (context only): {obs.employment_years}yr\n\n"
-                f"Identity Guidance:\n"
-                f"Bank KYC status: {identity_status}\n"
-                f"Pattern fraud score: {fraud_score}\n"
-                f"Consistency flag count: {consistency_flags}\n\n"
-                f"Respond ONLY with:\nDECISION: <APPROVE|REJECT|REQUEST_MORE_INFO>\nCONFIDENCE: <0.0-1.0>\nREASONING: <2 sentences>"
-            )
-
-            # Qwen uses ChatML tags
-            text = client.text_generation(
-                prompt=f"<|im_start|>user\n{prompt_content}\n<|im_end|>\n<|im_start|>assistant\n",
-                max_new_tokens=200,
-                temperature=0.3
-            )
-
-            decision, confidence, reasoning = self._parse_response(text)
-            
             # Deterministic guards take precedence over LLM decisions
             decision, confidence, reasoning = self._apply_identity_guards(
                 decision=decision,
@@ -106,10 +102,11 @@ class FraudAgent:
                 reasoning=reasoning,
                 confidence=confidence,
                 sub_agent_reports=sub_reports,
+                source="llm",
             )
 
         except Exception as exc:
-            print(f"[FraudAgent] HuggingFace API call failed, using fallback: {exc}")
+            logger.warning("FraudAgent LLM failed, using rules: %s", type(exc).__name__)
             return self._fallback(
                 obs=obs,
                 sub_reports=sub_reports,
@@ -117,42 +114,6 @@ class FraudAgent:
                 fraud_score=fraud_score,
                 consistency_flags=consistency_flags,
             )
-
-    def _parse_response(self, text: str):
-        """Parse the structured LLM response."""
-        decision = LoanAction.REJECT
-        confidence = 0.5
-        reasoning = text
-
-        dec_match = re.search(
-            r"DECISION[^\w]*(APPROVE|REJECT|REQUEST_MORE_INFO)",
-            text,
-            re.IGNORECASE,
-        )
-        if dec_match:
-            decision = LoanAction(dec_match.group(1).upper())
-
-        conf_match = re.search(
-            r"CONFIDENCE[^\w]*([0-9.]+)(%?)",
-            text,
-            re.IGNORECASE,
-        )
-        if conf_match:
-            value = float(conf_match.group(1))
-            is_percent = conf_match.group(2) == "%"
-            if is_percent or value > 1.0:
-                value = value / 100.0
-            confidence = max(0.0, min(1.0, value))
-
-        reason_match = re.search(
-            r"REASONING[^\w]*(.+)",
-            text,
-            re.IGNORECASE | re.DOTALL,
-        )
-        if reason_match:
-            reasoning = reason_match.group(1).strip()
-
-        return decision, confidence, reasoning
 
     def _extract_pattern_fraud_score(self, sub_reports: List[SubAgentReport]) -> int:
         fraud_score = 0
