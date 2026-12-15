@@ -162,7 +162,7 @@ On validation episodes where the heads disagree, the Fraud desk carries 88% of t
 Needs [uv](https://docs.astral.sh/uv/) and Python 3.10+.
 
 ```bash
-git clone https://github.com/keva1ya/Metaopenenv.git
+git clone https://github.com/Aaryan-cryto/Metaopenenv.git
 cd Metaopenenv
 uv sync
 uv run python app.py          # UI and API on http://localhost:7860
